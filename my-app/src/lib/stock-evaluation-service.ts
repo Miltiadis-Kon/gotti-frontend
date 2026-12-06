@@ -7,7 +7,7 @@
  * 4. Live News Wire & AI Catalyst Intelligence
  */
 
-import { getVisualizeApiUrl } from "@/lib/api-config";
+import { getStockAlchemistUrl } from "@/lib/api-config";
 
 export interface InstitutionalAuditCheckpoint {
   id: number;
@@ -2032,17 +2032,17 @@ function generateProceduralEvaluation(symbol: string): CompleteStockEvaluation {
 export async function getStockEvaluation(ticker: string): Promise<CompleteStockEvaluation> {
   const clean = ticker.toUpperCase().trim();
 
-  // 1. Try local/remote visualize API on port 8000
+  // 1. Try Stock Alchemist v2 institutional API (port 8080, /v2/api/*)
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 1200);
-    const vizApi = getVisualizeApiUrl();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const alchemistApi = `${getStockAlchemistUrl()}/v2/api`;
 
     const [evalRes, qRes, pRes, nRes] = await Promise.all([
-      fetch(`${vizApi}/evaluate/${clean}`, { signal: controller.signal }).catch(() => null),
-      fetch(`${vizApi}/quarters/${clean}`, { signal: controller.signal }).catch(() => null),
-      fetch(`${vizApi}/peers/${clean}`, { signal: controller.signal }).catch(() => null),
-      fetch(`${vizApi}/news/${clean}`, { signal: controller.signal }).catch(() => null)
+      fetch(`${alchemistApi}/evaluate/${clean}`, { signal: controller.signal }).catch(() => null),
+      fetch(`${alchemistApi}/quarters/${clean}`, { signal: controller.signal }).catch(() => null),
+      fetch(`${alchemistApi}/peers/${clean}`, { signal: controller.signal }).catch(() => null),
+      fetch(`${alchemistApi}/news/${clean}`, { signal: controller.signal }).catch(() => null)
     ]);
 
     clearTimeout(timeoutId);
