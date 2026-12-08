@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   DollarSign,
@@ -8,91 +8,27 @@ import {
   TrendingUp,
   Activity
 } from "lucide-react";
-import {
-  RISK_PROFILES,
-  getSubAccounts,
-  getActiveSubAccountId,
-  DEFAULT_SUB_ACCOUNTS
-} from "@/lib/risk-assessment-data";
+import { RISK_PROFILES } from "@/lib/risk-assessment-data";
+import { EMPTY_SUB_ACCOUNT, subAccountDetailsPath } from "@/lib/user-store-service";
+import { useActiveSubAccount, usePolledApi } from "@/components/providers/gotti-data-provider";
+import { formatUSD } from "@/lib/format";
 import { RiskLevel, SubAccount } from "@/types/risk-profile";
-import { getBackendApiUrl } from "@/lib/api-config";
 
 interface DashboardNotesProps {
   subAccount?: SubAccount;
 }
 
 export function DashboardNotes({ subAccount }: DashboardNotesProps) {
-  const [activeAccount, setActiveAccount] = useState<SubAccount>(subAccount || DEFAULT_SUB_ACCOUNTS[0]);
-  const [liveMetrics, setLiveMetrics] = useState<{ winRate: string; tradeRatio: string } | null>(null);
+  const contextAccount = useActiveSubAccount();
+  const activeAccount = subAccount || contextAccount || EMPTY_SUB_ACCOUNT;
+  const details = usePolledApi<{ metrics?: { winRate?: string; tradeRatio?: string } }>(
+    activeAccount.id ? subAccountDetailsPath(activeAccount.id) : null
+  );
+  const liveMetrics = details.data?.metrics?.winRate && details.data.metrics.tradeRatio
+    ? { winRate: details.data.metrics.winRate, tradeRatio: details.data.metrics.tradeRatio }
+    : null;
 
-  useEffect(() => {
-    if (subAccount) {
-      setActiveAccount(subAccount);
-      return;
-    }
-    const loadCurrent = () => {
-      const accs = getSubAccounts();
-      const activeId = getActiveSubAccountId();
-      const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-      setActiveAccount(current);
-    };
-    loadCurrent();
 
-    const handleUpdate = (e: any) => {
-      const accs: SubAccount[] = e.detail || getSubAccounts();
-      const activeId = getActiveSubAccountId();
-      const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-      setActiveAccount(current);
-    };
-
-    window.addEventListener("gotti_sub_accounts_updated", handleUpdate);
-    const interval = setInterval(loadCurrent, 3000);
-    return () => {
-      window.removeEventListener("gotti_sub_accounts_updated", handleUpdate);
-      clearInterval(interval);
-    };
-  }, [subAccount]);
-
-  // Fetch live sub-account metrics (real win rate & trade ratio from MySQL orders)
-  useEffect(() => {
-    let isMounted = true;
-    const fetchMetrics = async () => {
-      try {
-        const baseUrl = getBackendApiUrl();
-        const res = await fetch(`${baseUrl}/sub-accounts/${activeAccount.id}`, { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
-          if (isMounted && data.metrics) {
-            setLiveMetrics({
-              winRate: data.metrics.winRate || "60%",
-              tradeRatio: data.metrics.tradeRatio || "30/50"
-            });
-            // Also sync live balances if available
-            if (data.currentValue !== undefined) {
-              setActiveAccount((prev) => ({
-                ...prev,
-                currentValue: Number(data.currentValue),
-                cashBalance: Number(data.cashBalance),
-                investedAmount: Number(data.investedAmount),
-                allocatedCapital: Number(data.allocatedCapital),
-                pnl: Number(data.pnl),
-                pnlPercentage: Number(data.pnlPercentage)
-              }));
-            }
-          }
-        }
-      } catch (err) {
-        console.debug("Notice: Live metrics fetch error:", err);
-      }
-    };
-
-    fetchMetrics();
-    const interval = setInterval(fetchMetrics, 5000);
-    return () => {
-      isMounted = false;
-      clearInterval(interval);
-    };
-  }, [activeAccount.id]);
 
   const profile = RISK_PROFILES[activeAccount.riskLevel];
   const color = profile.color;
@@ -138,11 +74,11 @@ export function DashboardNotes({ subAccount }: DashboardNotesProps) {
         </CardHeader>
         <CardContent className="space-y-1">
           <div className="text-xl sm:text-2xl font-extrabold font-mono text-foreground">
-            ${activeAccount.currentValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            {formatUSD(activeAccount.currentValue)}
           </div>
           <div className="text-[11px] text-muted-foreground flex items-center justify-between pt-0.5 border-t border-border/40">
-            <span>Cash: <strong className="text-foreground font-mono">${(activeAccount.cashBalance || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
-            <span>Invested: <strong className="text-foreground font-mono">${(activeAccount.investedAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+            <span>Cash: <strong className="text-foreground font-mono">{formatUSD((activeAccount.cashBalance || 0))}</strong></span>
+            <span>Invested: <strong className="text-foreground font-mono">{formatUSD((activeAccount.investedAmount || 0))}</strong></span>
           </div>
         </CardContent>
       </Card>
@@ -194,12 +130,12 @@ export function DashboardNotes({ subAccount }: DashboardNotesProps) {
             className="text-xl sm:text-2xl font-extrabold font-mono"
             style={{ color: activeAccount.pnl >= 0 ? color : "hsl(var(--destructive))" }}
           >
-            {activeAccount.pnl >= 0 ? "+" : ""}${activeAccount.pnl.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {activeAccount.pnl >= 0 ? "+" : ""}{formatUSD(activeAccount.pnl)}
           </div>
           <p className="text-xs text-muted-foreground">
             <strong className="text-foreground font-semibold">
               {activeAccount.pnlPercentage >= 0 ? "+" : ""}{activeAccount.pnlPercentage.toFixed(2)}%
-            </strong> yield on ${activeAccount.allocatedCapital.toLocaleString()} allocated.
+            </strong> yield on {formatUSD(activeAccount.allocatedCapital)} allocated.
           </p>
         </CardContent>
       </Card>

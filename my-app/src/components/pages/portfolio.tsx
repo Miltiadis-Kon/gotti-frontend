@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React from "react";
 import { Separator } from "../ui/separator";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,35 +13,16 @@ import {
   AssetAllocationPieChart,
   ExpectedAnnualReturns,
 } from "../ui/portofolio-allocation";
-import {
-  RISK_PROFILES,
-  getSubAccounts,
-  getActiveSubAccountId,
-  DEFAULT_SUB_ACCOUNTS
-} from "@/lib/risk-assessment-data";
+import { RISK_PROFILES } from "@/lib/risk-assessment-data";
+import { EMPTY_SUB_ACCOUNT } from "@/lib/user-store-service";
+import { useActiveSubAccount } from "@/components/providers/gotti-data-provider";
+import { formatUSD } from "@/lib/format";
 import { SubAccount, RiskLevel } from "@/types/risk-profile";
 import { ShieldCheck, TrendingUp, Scale, Zap, Flame, PieChart as PieIcon, Layers, BarChart2, ArrowDownLeft, ArrowUpRight } from "lucide-react";
 
 export function TradesContent() {
-  const [activeAccount, setActiveAccount] = useState<SubAccount>(DEFAULT_SUB_ACCOUNTS[0]);
+  const activeAccount = useActiveSubAccount() || EMPTY_SUB_ACCOUNT;
 
-  useEffect(() => {
-    const loadAccount = () => {
-      const accs = getSubAccounts();
-      const activeId = getActiveSubAccountId();
-      const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-      setActiveAccount(current);
-    };
-
-    loadAccount();
-    const handleUpdate = () => loadAccount();
-    window.addEventListener("gotti_sub_accounts_updated", handleUpdate);
-    const interval = setInterval(loadAccount, 2000);
-    return () => {
-      window.removeEventListener("gotti_sub_accounts_updated", handleUpdate);
-      clearInterval(interval);
-    };
-  }, []);
 
   const profile = RISK_PROFILES[activeAccount.riskLevel];
 
@@ -76,10 +57,10 @@ export function TradesContent() {
 
         <div className="flex items-center gap-3 text-xs font-mono">
           <Badge variant="outline" className="bg-card border-border/80 px-3 py-1.5 font-medium">
-            Allocated: <strong className="ml-1 text-foreground">${activeAccount.allocatedCapital.toLocaleString()}</strong>
+            Allocated: <strong className="ml-1 text-foreground">{formatUSD(activeAccount.allocatedCapital)}</strong>
           </Badge>
           <Badge variant="outline" className="bg-card border-border/80 px-3 py-1.5 font-medium">
-            NAV: <strong className="ml-1 text-foreground">${activeAccount.currentValue.toLocaleString(undefined, { minimumFractionDigits: 2 })}</strong>
+            NAV: <strong className="ml-1 text-foreground">{formatUSD(activeAccount.currentValue)}</strong>
           </Badge>
         </div>
       </div>

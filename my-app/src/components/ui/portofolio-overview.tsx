@@ -1,14 +1,11 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { DollarSign, ShieldCheck, Activity, Layers, TrendingUp, AlertTriangle } from "lucide-react";
-import {
-  RISK_PROFILES,
-  getSubAccounts,
-  getActiveSubAccountId,
-  DEFAULT_SUB_ACCOUNTS
-} from "@/lib/risk-assessment-data";
+import { RISK_PROFILES } from "@/lib/risk-assessment-data";
+import { EMPTY_SUB_ACCOUNT } from "@/lib/user-store-service";
+import { useActiveSubAccount } from "@/components/providers/gotti-data-provider";
 import { RiskLevel, SubAccount } from "@/types/risk-profile";
 
 interface PortofolioNotesProps {
@@ -16,18 +13,9 @@ interface PortofolioNotesProps {
 }
 
 export function PortofolioNotes({ subAccount }: PortofolioNotesProps) {
-  const [activeAccount, setActiveAccount] = useState<SubAccount>(subAccount || DEFAULT_SUB_ACCOUNTS[0]);
+  const contextAccount = useActiveSubAccount();
+  const activeAccount = subAccount || contextAccount || EMPTY_SUB_ACCOUNT;
 
-  useEffect(() => {
-    if (subAccount) {
-      setActiveAccount(subAccount);
-      return;
-    }
-    const accs = getSubAccounts();
-    const activeId = getActiveSubAccountId();
-    const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-    setActiveAccount(current);
-  }, [subAccount]);
 
   const profile = RISK_PROFILES[activeAccount.riskLevel];
   const color = profile.color;

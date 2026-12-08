@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -9,12 +9,9 @@ import { PlatformDisclosure } from "@/components/auth/platform-disclosure";
 import { RiskAssessment } from "@/components/auth/risk-assessment";
 import { ProfileSummary } from "@/components/auth/profile-summary";
 import { RiskLevel, RiskProfile } from "@/types/risk-profile";
-import {
-  RISK_PROFILES,
-  storeUser,
-  getStoredUser,
-  logoutUser
-} from "@/lib/risk-assessment-data";
+import { RISK_PROFILES } from "@/lib/risk-assessment-data";
+import { errorMessage, registerRequest } from "@/lib/auth";
+import { useGottiData } from "@/components/providers/gotti-data-provider";
 import {
   Check,
   ShieldCheck,
@@ -33,9 +30,14 @@ import { Badge } from "@/components/ui/badge";
 
 export default function SignupPage() {
   const router = useRouter();
-  const [isAlreadyLoggedIn, setIsAlreadyLoggedIn] = useState(false);
-  const [existingEmail, setExistingEmail] = useState("");
+  const { session, logout } = useGottiData();
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  const [registerError, setRegisterError] = useState<string | null>(null);
+  const [isRegistering, setIsRegistering] = useState(false);
+  // A session created by this wizard (step 4) must not flip the page to "already logged in".
+  const [registeredHere, setRegisteredHere] = useState(false);
+  const isAlreadyLoggedIn = !!session && !registeredHere;
+  const existingEmail = session?.user?.email || "";
 
   const [userData, setUserData] = useState<{
     email: string;
@@ -50,22 +52,14 @@ export default function SignupPage() {
     assignedProfile: RISK_PROFILES[2]
   });
 
-  useEffect(() => {
-    const stored = getStoredUser();
-    if (stored && stored.email) {
-      setIsAlreadyLoggedIn(true);
-      setExistingEmail(stored.email);
-    }
-  }, []);
-
   const handleSignOutAndNew = () => {
-    logoutUser();
-    setIsAlreadyLoggedIn(false);
-    setExistingEmail("");
+    logout();
+    setRegisteredHere(false);
     setStep(1);
   };
 
   const handleSignupSuccess = (data: { email: string; password: string }) => {
+    setRegisterError(null);
     setUserData((prev) => ({
       ...prev,
       email: data.email,
@@ -78,12 +72,17 @@ export default function SignupPage() {
     setStep(3);
   };
 
-  const handleRiskComplete = (result: {
+  const handleRiskComplete = async (result: {
     riskLevel: RiskLevel;
     score?: number;
     assignedProfile: RiskProfile;
     answers?: Record<number, "A" | "B" | "C" | "D">;
   }) => {
+    if (!userData.password) {
+      setRegisterError("Please enter a password.");
+      setStep(1);
+      return;
+    }
     setUserData((prev) => ({
       ...prev,
       riskLevel: result.riskLevel,
@@ -92,15 +91,27 @@ export default function SignupPage() {
       answers: result.answers
     }));
 
-    // Store in localStorage for application-wide persistence
-    storeUser({
-      email: userData.email,
-      riskLevel: result.riskLevel,
-      riskScore: result.score,
-      answers: result.answers
-    });
-
-    setStep(4);
+    setIsRegistering(true);
+    setRegisterError(null);
+    try {
+      setRegisteredHere(true);
+      await registerRequest({
+        email: userData.email,
+        password: userData.password,
+        riskLevel: result.riskLevel,
+        riskScore: result.score,
+        answers: result.answers
+      });
+      // The password is only needed for this one request.
+      setUserData((prev) => ({ ...prev, password: undefined }));
+      setStep(4);
+    } catch (err) {
+      setRegisteredHere(false);
+      setRegisterError(errorMessage(err, "Registration failed."));
+      setStep(1);
+    } finally {
+      setIsRegistering(false);
+    }
   };
 
   const getProgressWidth = () => {
@@ -267,8 +278,10 @@ export default function SignupPage() {
             <div className="w-full flex justify-center">
               {step === 1 && (
                 <SignupForm
+                  key={registerError || "signup"}
                   onSuccess={handleSignupSuccess}
                   initialEmail={userData.email}
+                  serverError={registerError}
                 />
               )}
 
@@ -279,7 +292,11 @@ export default function SignupPage() {
                 />
               )}
 
-              {step === 3 && (
+              {step === 3 && isRegistering && (
+                <p className="text-sm text-muted-foreground">Creating your account...</p>
+              )}
+
+              {step === 3 && !isRegistering && (
                 <RiskAssessment
                   onComplete={handleRiskComplete}
                   onBack={() => setStep(2)}

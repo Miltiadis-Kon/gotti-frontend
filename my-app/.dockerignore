@@ -1,4 +1,4 @@
-﻿node_modules
+node_modules
 .next
 out
 build
@@ -11,3 +11,18 @@ dist
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+
+# secrets never go into the image (config lives in E:\repos\.env, injected by compose)
+.env
+.env.*
+!.env.example
+
+__pycache__
+.venv
+venv
+.conda
+logs
+*.tsbuildinfo
+Dockerfile
+.dockerignore
+README.md

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,21 +12,20 @@ import {
   ExternalLink,
   Zap
 } from "lucide-react";
-import { NextEarningsSchedule, NewsWireArticle } from "@/lib/stock-evaluation-service";
+import {
+  NextEarningsSchedule,
+  NewsSummary,
+  NewsWireArticle,
+  analyzeNewsArticles,
+  summarizeNews
+} from "@/lib/stock-evaluation-service";
+import { errorMessage } from "@/lib/auth";
+import { useToast } from "@/components/providers/toast-provider";
 
 interface NewsWireCatalystIntelligenceProps {
   ticker: string;
   nextEarnings: NextEarningsSchedule;
-  news: {
-    overallSentiment: "BULLISH" | "BEARISH" | "NEUTRAL";
-    averageRating: number;
-    distribution: {
-      bullish: number;
-      neutral: number;
-      bearish: number;
-    };
-    articles: NewsWireArticle[];
-  };
+  news: NewsSummary;
 }
 
 export function NewsWireCatalystIntelligence({
@@ -34,10 +33,18 @@ export function NewsWireCatalystIntelligence({
   nextEarnings,
   news
 }: NewsWireCatalystIntelligenceProps) {
+  const { toast } = useToast();
   const [depth, setDepth] = useState<number>(6);
   const [expandedArticles, setExpandedArticles] = useState<Record<number, boolean>>({});
   const [analyzingAll, setAnalyzingAll] = useState<boolean>(false);
-  const [analyzedState, setAnalyzedState] = useState<Record<number, boolean>>({});
+  const [analyzingIdx, setAnalyzingIdx] = useState<number | null>(null);
+  // Local copy so Gemini results can be merged in; reset whenever new news arrives for a ticker.
+  const [articles, setArticles] = useState<NewsWireArticle[]>(news.articles || []);
+  useEffect(() => {
+    setArticles(news.articles || []);
+    setExpandedArticles({});
+  }, [news.articles]);
+  const summary = useMemo(() => summarizeNews(articles), [articles]);
 
   const toggleExpand = (idx: number) => {
     setExpandedArticles((prev) => ({
@@ -46,30 +53,53 @@ export function NewsWireCatalystIntelligence({
     }));
   };
 
-  const handleAnalyzeSingle = (idx: number) => {
-    setAnalyzedState((prev) => ({
-      ...prev,
-      [idx]: true
-    }));
-  };
-
-  const handleAnalyzeAll = () => {
-    setAnalyzingAll(true);
-    setTimeout(() => {
-      const all: Record<number, boolean> = {};
-      news.articles.forEach((_, i) => {
-        all[i] = true;
+  // Merge analyzed articles back by position (the endpoint echoes the articles in request order).
+  const mergeAnalyzed = (positions: number[], analyzed: NewsWireArticle[]) => {
+    setArticles((prev) => {
+      const next = [...prev];
+      positions.forEach((pos, i) => {
+        if (analyzed[i] && next[pos]) next[pos] = { ...analyzed[i], index: next[pos].index };
       });
-      setAnalyzedState(all);
-      setAnalyzingAll(false);
-    }, 800);
+      return next;
+    });
   };
 
-  const displayedArticles = (news.articles || []).slice(0, depth);
-  const totalArticles = displayedArticles.length;
-  const bullishCount = news.distribution?.bullish || 0;
-  const neutralCount = news.distribution?.neutral || 0;
-  const bearishCount = news.distribution?.bearish || 0;
+  // POST /v2/api/news/analyze-all/{ticker} (Gemini) for one article.
+  const handleAnalyzeSingle = async (idx: number) => {
+    setAnalyzingIdx(idx);
+    try {
+      const analyzed = await analyzeNewsArticles(ticker, [articles[idx]]);
+      mergeAnalyzed([idx], analyzed);
+    } catch (err) {
+      toast({ title: "AI analysis failed", description: errorMessage(err, "Analysis service unavailable.") });
+    } finally {
+      setAnalyzingIdx(null);
+    }
+  };
+
+  // POST /v2/api/news/analyze-all/{ticker} for every displayed article not analyzed yet.
+  const handleAnalyzeAll = async () => {
+    const positions = articles
+      .slice(0, depth)
+      .map((a, i) => (a.geminiEvaluated ? -1 : i))
+      .filter((i) => i >= 0);
+    if (positions.length === 0) return;
+    setAnalyzingAll(true);
+    try {
+      const analyzed = await analyzeNewsArticles(ticker, positions.map((i) => articles[i]));
+      mergeAnalyzed(positions, analyzed);
+    } catch (err) {
+      toast({ title: "AI analysis failed", description: errorMessage(err, "Analysis service unavailable.") });
+    } finally {
+      setAnalyzingAll(false);
+    }
+  };
+
+  const displayedArticles = articles.slice(0, depth);
+  const ratedCount = summary.distribution.bullish + summary.distribution.neutral + summary.distribution.bearish;
+  const bullishCount = summary.distribution.bullish;
+  const neutralCount = summary.distribution.neutral;
+  const bearishCount = summary.distribution.bearish;
 
   return (
     <div className="space-y-6">
@@ -86,9 +116,11 @@ export function NewsWireCatalystIntelligence({
                   <span className="text-xs font-bold uppercase tracking-widest text-primary">
                     Next Scheduled Earnings Report
                   </span>
-                  <Badge variant="outline" className="text-[10px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 font-bold">
-                    Refinitiv Verified
-                  </Badge>
+                  {nextEarnings.verified && (
+                    <Badge variant="outline" className="text-[10px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 font-bold">
+                      {nextEarnings.source}
+                    </Badge>
+                  )}
                 </div>
                 <h3 className="text-lg sm:text-xl font-bold text-foreground tracking-tight">
                   {nextEarnings.formattedDate}
@@ -166,7 +198,7 @@ export function NewsWireCatalystIntelligence({
               <Button
                 size="sm"
                 onClick={handleAnalyzeAll}
-                disabled={analyzingAll}
+                disabled={analyzingAll || displayedArticles.length === 0}
                 className="gap-1.5 bg-gradient-to-r from-amber-500 via-orange-500 to-primary text-white font-semibold text-xs shadow-sm hover:opacity-90 transition-opacity"
               >
                 <Sparkles className="h-3.5 w-3.5" />
@@ -180,18 +212,22 @@ export function NewsWireCatalystIntelligence({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between text-xs gap-2">
               <div className="flex items-center gap-2">
                 <span className="font-semibold text-foreground">Aggregate AI Sentiment:</span>
-                <Badge
-                  variant="outline"
-                  className={`text-xs font-bold ${
-                    news.overallSentiment === "BULLISH"
-                      ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
-                      : news.overallSentiment === "BEARISH"
-                      ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30"
-                      : "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30"
-                  }`}
-                >
-                  {news.overallSentiment} ({news.averageRating.toFixed(1)} / 5.0 Stars)
-                </Badge>
+                {summary.overallSentiment && summary.averageRating !== null ? (
+                  <Badge
+                    variant="outline"
+                    className={`text-xs font-bold ${
+                      summary.overallSentiment === "BULLISH"
+                        ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
+                        : summary.overallSentiment === "BEARISH"
+                        ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30"
+                        : "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30"
+                    }`}
+                  >
+                    {summary.overallSentiment} ({summary.averageRating.toFixed(1)} / 5.0 Stars)
+                  </Badge>
+                ) : (
+                  <span className="text-muted-foreground">Not analyzed yet</span>
+                )}
               </div>
 
               <div className="flex items-center gap-3 text-[11px] font-medium text-muted-foreground">
@@ -214,15 +250,15 @@ export function NewsWireCatalystIntelligence({
             <div className="w-full h-1.5 rounded-full bg-muted overflow-hidden flex">
               <div
                 className="bg-emerald-500 h-full transition-all duration-500"
-                style={{ width: `${totalArticles ? (bullishCount / totalArticles) * 100 : 70}%` }}
+                style={{ width: `${ratedCount ? (bullishCount / ratedCount) * 100 : 0}%` }}
               />
               <div
                 className="bg-amber-500 h-full transition-all duration-500"
-                style={{ width: `${totalArticles ? (neutralCount / totalArticles) * 100 : 20}%` }}
+                style={{ width: `${ratedCount ? (neutralCount / ratedCount) * 100 : 0}%` }}
               />
               <div
                 className="bg-rose-500 h-full transition-all duration-500"
-                style={{ width: `${totalArticles ? (bearishCount / totalArticles) * 100 : 10}%` }}
+                style={{ width: `${ratedCount ? (bearishCount / ratedCount) * 100 : 0}%` }}
               />
             </div>
           </div>
@@ -237,7 +273,7 @@ export function NewsWireCatalystIntelligence({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {displayedArticles.map((art, idx) => {
                 const isExpanded = Boolean(expandedArticles[idx]);
-                const isAnalyzed = art.geminiEvaluated || Boolean(analyzedState[idx]);
+                const isAnalyzed = art.geminiEvaluated;
                 const isBull = art.geminiSentiment === "BULLISH";
                 const isBear = art.geminiSentiment === "BEARISH";
 
@@ -319,7 +355,7 @@ export function NewsWireCatalystIntelligence({
                                     : "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30"
                                 }`}
                               >
-                                {art.geminiSentiment} ({art.geminiRating}/5)
+                                {art.geminiSentiment ?? "N/A"} ({art.geminiRating ?? "?"}/5)
                               </Badge>
 
                               <span className="text-[10px] font-medium text-muted-foreground truncate max-w-[120px]">
@@ -328,7 +364,7 @@ export function NewsWireCatalystIntelligence({
                             </div>
 
                             <Badge variant="secondary" className="text-[9px] px-1 py-0 font-mono">
-                              Risk: {art.riskLevel}
+                              Risk: {art.riskLevel ?? "N/A"}
                             </Badge>
                           </div>
 
@@ -350,9 +386,10 @@ export function NewsWireCatalystIntelligence({
                             size="sm"
                             variant="outline"
                             onClick={() => handleAnalyzeSingle(idx)}
+                            disabled={analyzingAll || analyzingIdx !== null}
                             className="h-6 text-[10px] gap-1 px-2 font-medium"
                           >
-                            <Sparkles className="h-2.5 w-2.5" /> Analyze with AI
+                            <Sparkles className="h-2.5 w-2.5" /> {analyzingIdx === idx ? "Analyzing..." : "Analyze with AI"}
                           </Button>
                         </div>
                       )}

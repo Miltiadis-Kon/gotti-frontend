@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useMemo } from "react";
 import { Info, TrendingDown, TrendingUp, WalletMinimal } from "lucide-react";
 import {
   Label,
@@ -24,14 +24,11 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import {
-  RISK_PROFILES,
-  getSubAccounts,
-  getActiveSubAccountId,
-  DEFAULT_SUB_ACCOUNTS
-} from "@/lib/risk-assessment-data";
+import { RISK_PROFILES } from "@/lib/risk-assessment-data";
+import { EMPTY_SUB_ACCOUNT, subAccountDetailsPath } from "@/lib/user-store-service";
+import { useActiveSubAccount, usePolledApi } from "@/components/providers/gotti-data-provider";
+import { formatUSD } from "@/lib/format";
 import { RiskLevel, SubAccount } from "@/types/risk-profile";
-import { getBackendApiUrl } from "@/lib/api-config";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 interface VisualizerProps {
@@ -39,64 +36,26 @@ interface VisualizerProps {
 }
 
 export function PorotfolioPieChart({ subAccount }: VisualizerProps) {
-  const [internalAccount, setInternalAccount] = useState<SubAccount>(subAccount || DEFAULT_SUB_ACCOUNTS[0]);
-  const [liveHoldings, setLiveHoldings] = useState<Array<{ name: string; value: number; fill: string }>>([]);
+  const contextAccount = useActiveSubAccount();
 
-  useEffect(() => {
-    if (subAccount) {
-      setInternalAccount(subAccount);
-      return;
-    }
-    const loadCurrent = () => {
-      const accs = getSubAccounts();
-      const activeId = getActiveSubAccountId();
-      const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-      setInternalAccount(current);
-    };
-    loadCurrent();
 
-    const handleUpdate = (e: any) => {
-      const accs: SubAccount[] = e.detail || getSubAccounts();
-      const activeId = getActiveSubAccountId();
-      const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-      setInternalAccount(current);
-    };
-    window.addEventListener("gotti_sub_accounts_updated", handleUpdate);
-    return () => window.removeEventListener("gotti_sub_accounts_updated", handleUpdate);
-  }, [subAccount]);
-
-  const activeAccount = subAccount || internalAccount;
+  const activeAccount = subAccount || contextAccount || EMPTY_SUB_ACCOUNT;
   const profile = RISK_PROFILES[activeAccount.riskLevel] || RISK_PROFILES[2];
   const color = profile.color;
 
-  useEffect(() => {
-    let isMounted = true;
-    const fetchHoldings = async () => {
-      try {
-        const baseUrl = getBackendApiUrl();
-        const res = await fetch(`${baseUrl}/sub-accounts/${activeAccount.id}`, { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
-          if (isMounted && Array.isArray(data.holdings) && data.holdings.length > 0) {
-            const palette = ["#ef4444", "#f87171", "#6366f1", "#818cf8", "#3b82f6", "#10b981", "#f59e0b", "#8b5cf6"];
-            setLiveHoldings(data.holdings.map((h: any, i: number) => ({
-              name: `${h.ticker} (${h.name.replace(" Live Position", "")})`,
-              value: Math.max(1, Math.round(h.weightPercentage)),
-              fill: h.ticker === "USD" ? "#10b981" : palette[i % palette.length]
-            })));
-          }
-        }
-      } catch (err) {
-        console.debug("Notice: Visualizer holdings fetch error:", err);
-      }
-    };
-    fetchHoldings();
-    const interval = setInterval(fetchHoldings, 5000);
-    return () => {
-      isMounted = false;
-      clearInterval(interval);
-    };
-  }, [activeAccount.id]);
+  const details = usePolledApi<{ holdings?: Array<{ ticker: string; name: string; weightPercentage: number }> }>(
+    activeAccount.id ? subAccountDetailsPath(activeAccount.id) : null
+  );
+  const liveHoldings = useMemo(() => {
+    const holdings = details.data?.holdings;
+    if (!Array.isArray(holdings) || holdings.length === 0) return [];
+    const palette = ["#ef4444", "#f87171", "#6366f1", "#818cf8", "#3b82f6", "#10b981", "#f59e0b", "#8b5cf6"];
+    return holdings.map((h, i) => ({
+      name: `${h.ticker} (${h.name.replace(" Live Position", "")})`,
+      value: Math.max(1, Math.round(h.weightPercentage)),
+      fill: h.ticker === "USD" ? "#10b981" : palette[i % palette.length]
+    }));
+  }, [details.data]);
 
   const chartData = liveHoldings.length > 0
     ? liveHoldings
@@ -190,20 +149,10 @@ export function PorotfolioPieChart({ subAccount }: VisualizerProps) {
 }
 
 export function PortofolioReturnChart({ subAccount }: VisualizerProps) {
-  const [internalAccount, setInternalAccount] = useState<SubAccount>(subAccount || DEFAULT_SUB_ACCOUNTS[0]);
+  const contextAccount = useActiveSubAccount();
 
-  useEffect(() => {
-    if (subAccount) {
-      setInternalAccount(subAccount);
-      return;
-    }
-    const accs = getSubAccounts();
-    const activeId = getActiveSubAccountId();
-    const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-    setInternalAccount(current);
-  }, [subAccount]);
 
-  const activeAccount = subAccount || internalAccount;
+  const activeAccount = subAccount || contextAccount || EMPTY_SUB_ACCOUNT;
   const profile = RISK_PROFILES[activeAccount.riskLevel] || RISK_PROFILES[3];
   const color = profile.color;
 
@@ -258,8 +207,8 @@ export function PortofolioReturnChart({ subAccount }: VisualizerProps) {
                   if (active && payload && payload.length) {
                     return (
                       <div className="rounded-lg border bg-background p-2 shadow-md text-xs font-mono">
-                        <div style={{ color }}>{profile.strategyName}: ${payload[0]?.value?.toLocaleString()}</div>
-                        <div className="text-muted-foreground">S&P 500: ${payload[1]?.value?.toLocaleString()}</div>
+                        <div style={{ color }}>{profile.strategyName}: {formatUSD(payload[0]?.value)}</div>
+                        <div className="text-muted-foreground">S&P 500: {formatUSD(payload[1]?.value)}</div>
                       </div>
                     );
                   }
@@ -297,20 +246,10 @@ export function PortofolioReturnChart({ subAccount }: VisualizerProps) {
 }
 
 export function PortofolioDifferenceTable({ subAccount }: VisualizerProps) {
-  const [internalAccount, setInternalAccount] = useState<SubAccount>(subAccount || DEFAULT_SUB_ACCOUNTS[0]);
+  const contextAccount = useActiveSubAccount();
 
-  useEffect(() => {
-    if (subAccount) {
-      setInternalAccount(subAccount);
-      return;
-    }
-    const accs = getSubAccounts();
-    const activeId = getActiveSubAccountId();
-    const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-    setInternalAccount(current);
-  }, [subAccount]);
 
-  const activeAccount = subAccount || internalAccount;
+  const activeAccount = subAccount || contextAccount || EMPTY_SUB_ACCOUNT;
   const profile = RISK_PROFILES[activeAccount.riskLevel] || RISK_PROFILES[2];
   const color = profile.color;
 

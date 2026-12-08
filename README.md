@@ -1,36 +1,39 @@
-## Gotti.ai Frontend
+# Gotti Frontend
 
-Welcome to the Gotti.ai frontend repository! This repository contains the frontend code for the Gotti Intelligent Investment Portfolio Management application.
+Next.js 14 (App Router) dashboard for the Gotti trading ecosystem: login / sign-up with risk
+assessment, segregated ETF sub-accounts (deposit, withdraw, transfer, create, delete, change
+strategy), live orders, and the Stock Alchemist institutional stock evaluation.
 
-Build : https://gotti-bice.vercel.app/
+The app lives in [`my-app/`](my-app/README.md); the root `package.json` only forwards
+`npm run dev|build|start|lint` to it.
 
-### About Gotti.ai
+## How it talks to the services
 
-Gotti.ai is an innovative application that utilizes Time-Series Analytics and Deep Reinforcement Learning to provide intelligent investment portfolio management solutions. Our goal is to empower investors with advanced analytics and machine learning techniques to make informed investment decisions.
+The browser only ever calls this app's own origin. Requests to `/api/proxy/<service>/...` are
+forwarded server-side by `my-app/src/app/api/proxy/[service]/[...path]/route.ts`:
 
-### Technologies Used
+| Service     | Proxy prefix                | Upstream (env var read at request time)              |
+|-------------|-----------------------------|------------------------------------------------------|
+| `backend`   | `/api/proxy/backend/api/*`  | `INTERNAL_BACKEND_URL` (default `http://localhost:10000`) |
+| `visualize` | `/api/proxy/visualize/...`  | `INTERNAL_VISUALIZE_URL` (default `http://localhost:8000`) |
+| `alchemist` | `/api/proxy/alchemist/v2/api/...` | `INTERNAL_STOCK_ALCHEMIST_URL` (default `http://localhost:8080`) |
 
-The frontend of Gotti.ai is built using the following technologies:
+Only an allow-list of routes is proxied (no `/api/admin`, no visualize `/db-data`). The proxy
+forwards method, body, query string and the `Authorization` header.
 
-- React
-- TypeScript
-- Shadcn
+Auth: `POST /api/auth/register|login` returns `{access_token, user}`; the token is kept in
+`localStorage` and sent as `Authorization: Bearer <token>` on every backend call. A 401 logs the
+user out and redirects to `/login`. All balances come from the backend; the UI never changes
+money locally.
 
-### Getting Started
+## Configuration
 
-To get started with the Gotti.ai frontend, follow these steps:
+There is no per-repo env file. Config lives in `E:\repos\.env` (key names in
+`E:\repos\.env.example`). In Docker, the root `docker-compose.yml` sets the `INTERNAL_*` URLs
+(and must pass `INTERNAL_SERVICE_TOKEN`, used only for the logged-in "Analyze with AI" news
+action). On the host, `my-app/load-gotti-env.mjs` reads just those `INTERNAL_*` keys from the
+shared `.env` (or `GOTTI_ENV_FILE`).
 
-1. Clone this repository to your local machine.
-2. Install the necessary dependencies by running `npm install` or `yarn install`.
-3. Start the development server by running `npm run dev` or `yarn start`.
-4. Open your browser and navigate to `http://localhost:3000` to access the Gotti.ai application.
+## License
 
-### Contributing
-
-We welcome contributions from the community! If you would like to contribute to the Gotti.ai frontend, please follow our [contribution guidelines](CONTRIBUTING.md) for more information.
-
-### License
-
-This project is licensed under the [MIT License](LICENSE).
-
-For more information about Gotti.ai, please visit our [unofficial website](https://gotti-bice.vercel.app/).
+[Apache 2.0](LICENSE)

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React from "react";
 import { TrendingUp, TrendingDown, Activity } from "lucide-react";
 import { CartesianGrid, LabelList, Line, LineChart, XAxis, YAxis, ResponsiveContainer, Tooltip } from "recharts";
 
@@ -13,14 +13,11 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import {
-  RISK_PROFILES,
-  getSubAccounts,
-  getActiveSubAccountId,
-  DEFAULT_SUB_ACCOUNTS
-} from "@/lib/risk-assessment-data";
+import { RISK_PROFILES } from "@/lib/risk-assessment-data";
+import { EMPTY_SUB_ACCOUNT, subAccountDetailsPath, dailyPnlPath } from "@/lib/user-store-service";
+import { useActiveSubAccount, usePolledApi } from "@/components/providers/gotti-data-provider";
+import { formatUSD } from "@/lib/format";
 import { SubAccount } from "@/types/risk-profile";
-import { getBackendApiUrl } from "@/lib/api-config";
 
 interface PnLChartProps {
   subAccount?: SubAccount;
@@ -36,61 +33,13 @@ interface DailyPoint {
 }
 
 export function PnLChart({ subAccount }: PnLChartProps) {
-  const [activeAccount, setActiveAccount] = useState<SubAccount>(subAccount || DEFAULT_SUB_ACCOUNTS[0]);
-  const [dailyData, setDailyData] = useState<DailyPoint[]>([]);
-  const [loading, setLoading] = useState(true);
+  const contextAccount = useActiveSubAccount();
+  const activeAccount = subAccount || contextAccount || EMPTY_SUB_ACCOUNT;
+  const daily = usePolledApi<DailyPoint[]>(activeAccount.id ? dailyPnlPath(activeAccount.id) : null);
+  const dailyData = Array.isArray(daily.data) ? daily.data : [];
 
-  useEffect(() => {
-    if (subAccount) {
-      setActiveAccount(subAccount);
-      return;
-    }
-    const loadCurrent = () => {
-      const accs = getSubAccounts();
-      const activeId = getActiveSubAccountId();
-      const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-      setActiveAccount(current);
-    };
-    loadCurrent();
-
-    const handleUpdate = (e: any) => {
-      const accs: SubAccount[] = e.detail || getSubAccounts();
-      const activeId = getActiveSubAccountId();
-      const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-      setActiveAccount(current);
-    };
-
-    window.addEventListener("gotti_sub_accounts_updated", handleUpdate);
-    return () => window.removeEventListener("gotti_sub_accounts_updated", handleUpdate);
-  }, [subAccount]);
 
   // Fetch real day-by-day PnL from backend
-  useEffect(() => {
-    let isMounted = true;
-    const fetchDailyPnL = async () => {
-      try {
-        const baseUrl = getBackendApiUrl();
-        const res = await fetch(`${baseUrl}/sub-accounts/${activeAccount.id}/daily-pnl`, { cache: "no-store" });
-        if (res.ok) {
-          const data: DailyPoint[] = await res.json();
-          if (isMounted) {
-            setDailyData(data);
-          }
-        }
-      } catch (err) {
-        console.debug("Failed to fetch daily PnL:", err);
-      } finally {
-        if (isMounted) setLoading(false);
-      }
-    };
-
-    fetchDailyPnL();
-    const interval = setInterval(fetchDailyPnL, 5000);
-    return () => {
-      isMounted = false;
-      clearInterval(interval);
-    };
-  }, [activeAccount.id]);
 
   const profile = RISK_PROFILES[activeAccount.riskLevel];
   const color = profile.color;
@@ -102,8 +51,8 @@ export function PnLChart({ subAccount }: PnLChartProps) {
         fullDate: d.date,
         pnl: d.realizedPnl,
         cumulativePnl: d.cumulativePnl,
-        formattedPnl: d.realizedPnl >= 0 ? `+$${d.realizedPnl.toLocaleString()}` : `-$${Math.abs(d.realizedPnl).toLocaleString()}`,
-        formattedCumulative: d.cumulativePnl >= 0 ? `+$${d.cumulativePnl.toLocaleString()}` : `-$${Math.abs(d.cumulativePnl).toLocaleString()}`,
+        formattedPnl: d.realizedPnl >= 0 ? `+${formatUSD(d.realizedPnl)}` : `-${formatUSD(Math.abs(d.realizedPnl))}`,
+        formattedCumulative: d.cumulativePnl >= 0 ? `+${formatUSD(d.cumulativePnl)}` : `-${formatUSD(Math.abs(d.cumulativePnl))}`,
         trades: d.tradesCount
       }))
     : [
@@ -205,7 +154,7 @@ export function PnLChart({ subAccount }: PnLChartProps) {
                   fill="hsl(var(--foreground))"
                   formatter={(val: any) => {
                     const n = Number(val);
-                    return n >= 0 ? `+$${n.toLocaleString()}` : `-$${Math.abs(n).toLocaleString()}`;
+                    return n >= 0 ? `+${formatUSD(n)}` : `-${formatUSD(Math.abs(n))}`;
                   }}
                 />
               </Line>

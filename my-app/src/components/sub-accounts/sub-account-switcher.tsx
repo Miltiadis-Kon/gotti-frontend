@@ -26,29 +26,19 @@ import {
   ArrowUpRight
 } from "lucide-react";
 import { RiskLevel, SubAccount } from "@/types/risk-profile";
-import { RISK_PROFILES, getSubAccounts, setActiveSubAccountId } from "@/lib/risk-assessment-data";
+import { RISK_PROFILES } from "@/lib/risk-assessment-data";
+import { useGottiData } from "@/components/providers/gotti-data-provider";
+import { formatUSD } from "@/lib/format";
 import { CreateSubAccountDialog } from "./create-sub-account-dialog";
 
 interface SubAccountSwitcherProps {
-  activeAccount: SubAccount;
+  activeAccount: SubAccount | null;
   onAccountSwitched: (newAccount: SubAccount) => void;
   className?: string;
 }
 
 export function SubAccountSwitcher({ activeAccount, onAccountSwitched, className = "" }: SubAccountSwitcherProps) {
-  const [subAccounts, setSubAccounts] = useState<SubAccount[]>(getSubAccounts());
-
-  React.useEffect(() => {
-    const handleUpdate = () => {
-      setSubAccounts(getSubAccounts());
-    };
-    window.addEventListener("gotti_sub_accounts_updated", handleUpdate);
-    const interval = setInterval(handleUpdate, 3000);
-    return () => {
-      window.removeEventListener("gotti_sub_accounts_updated", handleUpdate);
-      clearInterval(interval);
-    };
-  }, []);
+  const { subAccounts, setActiveSubAccountId } = useGottiData();
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const router = useRouter();
 
@@ -66,8 +56,7 @@ export function SubAccountSwitcher({ activeAccount, onAccountSwitched, className
   };
 
   const handleAccountCreated = (newAcc: SubAccount) => {
-    const updated = getSubAccounts();
-    setSubAccounts(updated);
+    setActiveSubAccountId(newAcc.id);
     onAccountSwitched(newAcc);
   };
 
@@ -134,7 +123,7 @@ export function SubAccountSwitcher({ activeAccount, onAccountSwitched, className
                       </div>
                       {/* Bottom Line: NAV Balance + Yield Target */}
                       <span className="text-[10px] text-muted-foreground block truncate mt-0.5">
-                        NAV: ${acc.currentValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} • {profile.targetReturn}
+                        NAV: {formatUSD(acc.currentValue)} • {profile.targetReturn}
                       </span>
                     </div>
                   </div>

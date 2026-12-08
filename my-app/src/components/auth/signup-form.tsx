@@ -12,14 +12,15 @@ import { Eye, EyeOff, Lock, Mail, CheckCircle2, ShieldCheck, ArrowRight } from "
 interface SignupFormProps {
   onSuccess: (data: { email: string; password: string }) => void;
   initialEmail?: string;
+  serverError?: string | null;
 }
 
-export function SignupForm({ onSuccess, initialEmail = "" }: SignupFormProps) {
+export function SignupForm({ onSuccess, initialEmail = "", serverError = null }: SignupFormProps) {
   const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(serverError);
   const [isLoading, setIsLoading] = useState(false);
 
   // Simple password strength calculation
@@ -57,11 +58,8 @@ export function SignupForm({ onSuccess, initialEmail = "" }: SignupFormProps) {
       return;
     }
 
-    setIsLoading(true);
-    setTimeout(() => {
-      setIsLoading(false);
-      onSuccess({ email, password });
-    }, 400);
+    setIsLoading(false);
+    onSuccess({ email, password });
   };
 
   return (
@@ -167,7 +165,7 @@ export function SignupForm({ onSuccess, initialEmail = "" }: SignupFormProps) {
 
           <p className="text-center text-xs text-muted-foreground">
             Already have an account?{" "}
-            <Link href="/" className="font-semibold text-primary underline underline-offset-4 hover:opacity-80">
+            <Link href="/login" className="font-semibold text-primary underline underline-offset-4 hover:opacity-80">
               Sign In
             </Link>
           </p>

@@ -24,8 +24,11 @@ import {
 } from "lucide-react";
 import {
   getStockEvaluation,
-  CompleteStockEvaluation
+  getPriceHistory,
+  CompleteStockEvaluation,
+  PricePoint
 } from "@/lib/stock-evaluation-service";
+import { errorMessage } from "@/lib/auth";
 import { EvaluationAuditCard } from "@/components/evaluation/evaluation-audit-card";
 import { QuarterlyFinancialsMatrix } from "@/components/evaluation/quarterly-financials-matrix";
 import { PeerCompetitorsBenchmarking } from "@/components/evaluation/peer-competitors-benchmarking";
@@ -42,36 +45,51 @@ import {
 
 const POPULAR_TICKERS = ["NVDA", "AAPL", "MSFT", "TSLA", "MSTR", "PLTR", "AMD", "COIN"];
 
+// UI timeframe -> yfinance period accepted by /v2/api/chart/{ticker}
+const TIMEFRAME_TO_PERIOD: Record<string, string> = { "1D": "1d", "1W": "5d", "1M": "1mo", "3M": "3mo", "1Y": "1y" };
+
 export default function EvaluationContent() {
   const [ticker, setTicker] = useState<string>("NVDA");
   const [searchInput, setSearchInput] = useState<string>("NVDA");
   const [evaluation, setEvaluation] = useState<CompleteStockEvaluation | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [chartTimeframe, setChartTimeframe] = useState<string>("1M");
   const [activeTab, setActiveTab] = useState<string>("all");
+  const [priceHistory, setPriceHistory] = useState<PricePoint[]>([]);
+  const [priceError, setPriceError] = useState<string | null>(null);
 
   useEffect(() => {
-    let isMounted = true;
-    async function loadData() {
-      setLoading(true);
-      try {
-        const data = await getStockEvaluation(ticker);
-        if (isMounted) {
-          setEvaluation(data);
-        }
-      } catch (err) {
-        console.error("Failed to load evaluation:", err);
-      } finally {
-        if (isMounted) {
-          setLoading(false);
-        }
-      }
-    }
-    loadData();
-    return () => {
-      isMounted = false;
-    };
-  }, [ticker]);
+    const controller = new AbortController();
+    setLoading(true);
+    setLoadError(null);
+    setEvaluation(null);
+    getStockEvaluation(ticker, controller.signal)
+      .then((data) => setEvaluation(data))
+      .catch((err) => {
+        if (!controller.signal.aborted) setLoadError(errorMessage(err, "Evaluation service unavailable."));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [ticker, reloadKey]);
+
+  // Real price history from Stock Alchemist (/v2/api/chart); no synthetic series.
+  useEffect(() => {
+    const controller = new AbortController();
+    const period = TIMEFRAME_TO_PERIOD[chartTimeframe] || "1mo";
+    setPriceError(null);
+    getPriceHistory(ticker, period, controller.signal)
+      .then((points) => setPriceHistory(points))
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setPriceHistory([]);
+        setPriceError(errorMessage(err, "Price history unavailable."));
+      });
+    return () => controller.abort();
+  }, [ticker, chartTimeframe]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -85,29 +103,17 @@ export default function EvaluationContent() {
     setTicker(sym);
   };
 
-  // Generate synthetic chart data based on evaluation price
-  const chartData = React.useMemo(() => {
-    if (!evaluation) return [];
-    const base = evaluation.currentPrice;
-    const points = chartTimeframe === "1D" ? 14 : chartTimeframe === "1W" ? 20 : chartTimeframe === "1M" ? 30 : 60;
-    const result = [];
-    let cur = base * (chartTimeframe === "1D" ? 0.98 : chartTimeframe === "1W" ? 0.94 : 0.88);
-
-    for (let i = 0; i < points; i++) {
-      const noise = (Math.sin(i * 0.4) + (Math.random() - 0.48) * 0.6) * (base * 0.015);
-      cur += noise;
-      if (i === points - 1) cur = base;
-
-      result.push({
+  const chartData = React.useMemo(
+    () =>
+      priceHistory.map((p) => ({
         time:
-          chartTimeframe === "1D"
-            ? `${9 + Math.floor(i / 2)}:${i % 2 === 0 ? "00" : "30"}`
-            : `Day ${i + 1}`,
-        price: parseFloat(cur.toFixed(2))
-      });
-    }
-    return result;
-  }, [evaluation, chartTimeframe]);
+          typeof p.time === "number"
+            ? new Date(p.time * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+            : p.time,
+        price: p.close
+      })),
+    [priceHistory]
+  );
 
   const minPrice = chartData.length > 0 ? Math.min(...chartData.map((d) => d.price)) * 0.98 : 0;
   const maxPrice = chartData.length > 0 ? Math.max(...chartData.map((d) => d.price)) * 1.02 : 100;
@@ -171,7 +177,15 @@ export default function EvaluationContent() {
       {loading ? (
         <div className="p-16 flex flex-col items-center justify-center space-y-3 rounded-2xl border border-border/60 bg-card/40">
           <RefreshCw className="h-8 w-8 text-primary animate-spin" />
-          <p className="text-sm font-semibold text-foreground">Parsing Institutional Database &amp; AI Catalysts for {ticker}...</p>
+          <p className="text-sm font-semibold text-foreground">Running institutional evaluation for {ticker}...</p>
+        </div>
+      ) : loadError ? (
+        <div className="p-10 flex flex-col items-center justify-center space-y-2 rounded-2xl border border-rose-500/30 bg-rose-500/5 text-center">
+          <p className="text-sm font-semibold text-foreground">Evaluation unavailable for {ticker}</p>
+          <p className="text-xs text-muted-foreground max-w-lg">{loadError}</p>
+          <Button size="sm" variant="outline" className="mt-2 text-xs" onClick={() => setReloadKey((k) => k + 1)}>
+            Retry
+          </Button>
         </div>
       ) : evaluation ? (
         <div className="space-y-6">
@@ -202,9 +216,6 @@ export default function EvaluationContent() {
                         {evaluation.industry}
                       </Badge>
                     </div>
-                    <p className="text-xs text-muted-foreground max-w-2xl leading-relaxed">
-                      {evaluation.description}
-                    </p>
                   </div>
                 </div>
 
@@ -216,20 +227,22 @@ export default function EvaluationContent() {
                     </span>
                     <div className="flex items-baseline gap-2">
                       <span className="text-2xl font-black text-foreground">
-                        ${evaluation.currentPrice.toFixed(2)}
+                        {evaluation.currentPrice !== null ? `$${evaluation.currentPrice.toFixed(2)}` : "N/A"}
                       </span>
-                      <span
-                        className={`text-xs font-bold flex items-center ${
-                          evaluation.changePct >= 0 ? "text-emerald-500" : "text-rose-500"
-                        }`}
-                      >
-                        {evaluation.changePct >= 0 ? (
-                          <ArrowUpRight className="h-3.5 w-3.5 inline" />
-                        ) : (
-                          <ArrowDownRight className="h-3.5 w-3.5 inline" />
-                        )}
-                        {evaluation.changePct >= 0 ? `+${evaluation.changePct.toFixed(2)}%` : `${evaluation.changePct.toFixed(2)}%`}
-                      </span>
+                      {evaluation.changePct !== null && (
+                        <span
+                          className={`text-xs font-bold flex items-center ${
+                            evaluation.changePct >= 0 ? "text-emerald-500" : "text-rose-500"
+                          }`}
+                        >
+                          {evaluation.changePct >= 0 ? (
+                            <ArrowUpRight className="h-3.5 w-3.5 inline" />
+                          ) : (
+                            <ArrowDownRight className="h-3.5 w-3.5 inline" />
+                          )}
+                          {evaluation.changePct >= 0 ? `+${evaluation.changePct.toFixed(2)}%` : `${evaluation.changePct.toFixed(2)}%`}
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -282,7 +295,7 @@ export default function EvaluationContent() {
                     Historical Price Dynamics &amp; Trend Channel
                   </CardTitle>
                   <CardDescription className="text-xs">
-                    Real-time market price series with volume weighting
+                    {priceError ? `Price history unavailable: ${priceError}` : "Closing prices from the Stock Alchemist market data feed"}
                   </CardDescription>
                 </div>
 

@@ -64,19 +64,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { RISK_PROFILES } from "@/lib/risk-assessment-data";
 import {
-  RISK_PROFILES,
-  getSubAccounts,
-  getActiveSubAccountId,
   fundSubAccountApi,
   withdrawFromSubAccountApi,
   transferCashBetweenSubAccountsApi,
-  syncTransactionsWithBackend,
-  syncSubAccountsWithBackend,
-  getAllTransactions,
-} from "@/lib/risk-assessment-data";
-import { RiskLevel, SubAccount } from "@/types/risk-profile";
-import { TransactionRecord } from "@/types/user-data";
+} from "@/lib/user-store-service";
+import { errorMessage } from "@/lib/auth";
+import { formatUSD, parseAmount } from "@/lib/format";
+import { useGottiData } from "@/components/providers/gotti-data-provider";
+import { useToast } from "@/components/providers/toast-provider";
+import { RiskLevel } from "@/types/risk-profile";
 
 interface AddFundsContentProps {
   initialTab?: "deposit" | "withdraw" | "transfer";
@@ -85,8 +83,13 @@ interface AddFundsContentProps {
 
 export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFundsContentProps) {
   const [activeTab, setActiveTab] = useState<"deposit" | "withdraw" | "transfer">(initialTab);
-  const [subAccounts, setSubAccounts] = useState<SubAccount[]>([]);
-  const [activeContextId, setActiveContextId] = useState<string>("");
+  const {
+    subAccounts,
+    transactions,
+    activeSubAccountId: activeContextId,
+    refreshAccountData,
+  } = useGottiData();
+  const { toast } = useToast();
   const [selectedSubAccountId, setSelectedSubAccountId] = useState<string>("");
 
   // Deposit Form State
@@ -102,7 +105,6 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
   const [transferTargetId, setTransferTargetId] = useState<string>("");
 
   // Ledger & Status States
-  const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
   const [txFilter, setTxFilter] = useState<"all" | "Deposit" | "Withdrawal">("all");
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [isRefreshingTx, setIsRefreshingTx] = useState<boolean>(false);
@@ -113,72 +115,35 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
   } | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
 
-  // Sync state on load
-  const reloadData = () => {
-    const accs = getSubAccounts();
-    setSubAccounts(accs);
-    const activeId = getActiveSubAccountId();
-    setActiveContextId(activeId);
-    if (!selectedSubAccountId && accs.length > 0) {
-      setSelectedSubAccountId(activeId || accs[0].id);
-    }
-    const currentTx = getAllTransactions();
-    setTransactions(currentTx);
-  };
-
+  // The header Deposit / Withdraw buttons switch tabs through the initialTab prop.
   useEffect(() => {
-    reloadData();
+    setActiveTab(initialTab);
+    setSuccessNotice(null);
+    setErrorNotice(null);
+  }, [initialTab]);
 
-    // Listen for cross-component navigation events
-    const handleNavigate = (e: any) => {
-      if (e.detail?.tab) {
-        setActiveTab(e.detail.tab);
-        if (onTabChange) onTabChange(e.detail.tab);
-      }
-      if (e.detail?.subAccountId) {
-        setSelectedSubAccountId(e.detail.subAccountId);
-      }
-      setSuccessNotice(null);
-      setErrorNotice(null);
-    };
-
-    const handleSubAccountsUpdate = () => reloadData();
-    const handleTxUpdate = () => {
-      setTransactions(getAllTransactions());
-    };
-
-    window.addEventListener("gotti_navigate", handleNavigate);
-    window.addEventListener("gotti_sub_accounts_updated", handleSubAccountsUpdate);
-    window.addEventListener("gotti_transactions_updated", handleTxUpdate);
-
-    // Initial background sync with backend
-    syncSubAccountsWithBackend();
-    syncTransactionsWithBackend();
-
-    return () => {
-      window.removeEventListener("gotti_navigate", handleNavigate);
-      window.removeEventListener("gotti_sub_accounts_updated", handleSubAccountsUpdate);
-      window.removeEventListener("gotti_transactions_updated", handleTxUpdate);
-    };
-  }, []);
-
-  // Update selected sub-account if subAccounts loads
+  // Keep the user's selection across polling refreshes; only fall back when it no longer exists.
   useEffect(() => {
-    if (subAccounts.length > 0 && !selectedSubAccountId) {
-      setSelectedSubAccountId(activeContextId || subAccounts[0].id);
-    }
-    // Set default transfer target if empty
-    if (subAccounts.length > 1 && !transferTargetId) {
-      const other = subAccounts.find((a) => a.id !== selectedSubAccountId);
-      if (other) setTransferTargetId(other.id);
-    }
-  }, [subAccounts, selectedSubAccountId, activeContextId]);
+    setSelectedSubAccountId((prev) =>
+      prev && subAccounts.some((a) => a.id === prev) ? prev : activeContextId || subAccounts[0]?.id || ""
+    );
+  }, [subAccounts, activeContextId]);
+
+  // Default / repair the transfer destination (must exist and differ from the source).
+  useEffect(() => {
+    setTransferTargetId((prev) =>
+      prev && prev !== selectedSubAccountId && subAccounts.some((a) => a.id === prev)
+        ? prev
+        : subAccounts.find((a) => a.id !== selectedSubAccountId)?.id || ""
+    );
+  }, [subAccounts, selectedSubAccountId]);
 
   const selectedAccount = subAccounts.find((a) => a.id === selectedSubAccountId) || subAccounts[0];
   const selectedProfile = selectedAccount ? RISK_PROFILES[selectedAccount.riskLevel] : RISK_PROFILES[2];
 
   // Calculations
-  const availableCash = selectedAccount?.cashBalance ?? (selectedAccount?.currentValue || 0);
+  // Withdrawals and transfers are limited by settled CASH, not NAV (invested positions are not withdrawable).
+  const availableCash = selectedAccount?.cashBalance ?? 0;
   const totalCapitalAll = subAccounts.reduce((sum, a) => sum + (a.allocatedCapital || 0), 0);
   const totalNavAll = subAccounts.reduce((sum, a) => sum + (a.currentValue || 0), 0);
 
@@ -204,24 +169,30 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
   const handleDeposit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorNotice(null);
-    const num = parseFloat(depositAmount.replace(/[^0-9.]/g, ""));
+    const num = parseAmount(depositAmount);
     if (isNaN(num) || num <= 0) {
       setErrorNotice("Please enter a valid deposit amount greater than $0.");
+      return;
+    }
+    if (!selectedAccount) {
+      setErrorNotice("Select a sub-account first.");
       return;
     }
 
     setIsProcessing(true);
     try {
-      const updated = await fundSubAccountApi(selectedSubAccountId, num, depositMethod);
-      reloadData();
+      const updated = await fundSubAccountApi(selectedAccount.id, num, depositMethod);
+      await refreshAccountData();
       setSuccessNotice({
         title: "Deposit Confirmed & Capital Deployed!",
-        message: `Successfully funded $${num.toLocaleString(undefined, { minimumFractionDigits: 2 })} into "${updated.name}" via ${depositMethod}. Systematic ETF allocation algorithm is live.`,
+        message: `Successfully funded ${formatUSD(num)} into "${updated.name}" via ${depositMethod}. Systematic ETF allocation algorithm is live.`,
         type: "deposit"
       });
       setDepositAmount("1000");
-    } catch (err: any) {
-      setErrorNotice(err.message || "Failed to process deposit. Please check connection.");
+    } catch (err) {
+      const message = errorMessage(err, "Failed to process deposit.");
+      setErrorNotice(message);
+      toast({ title: "Deposit failed", description: message });
     } finally {
       setIsProcessing(false);
     }
@@ -233,7 +204,7 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
   const handleWithdraw = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorNotice(null);
-    const num = parseFloat(withdrawAmount.replace(/[^0-9.]/g, ""));
+    const num = parseAmount(withdrawAmount);
     if (isNaN(num) || num <= 0) {
       setErrorNotice("Please enter a valid withdrawal amount greater than $0.");
       return;
@@ -244,23 +215,30 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
     }
     if (num > availableCash) {
       setErrorNotice(
-        `Withdrawal request ($${num.toLocaleString()}) exceeds available cash ($${availableCash.toLocaleString(undefined, { minimumFractionDigits: 2 })}) for ${selectedAccount?.name}.`
+        `Withdrawal request (${formatUSD(num)}) exceeds available cash (${formatUSD(availableCash)}) for ${selectedAccount?.name}.`
       );
+      return;
+    }
+
+    if (!selectedAccount) {
+      setErrorNotice("Select a sub-account first.");
       return;
     }
 
     setIsProcessing(true);
     try {
-      const updated = await withdrawFromSubAccountApi(selectedSubAccountId, num, withdrawDestination);
-      reloadData();
+      const updated = await withdrawFromSubAccountApi(selectedAccount.id, num, withdrawDestination);
+      await refreshAccountData();
       setSuccessNotice({
         title: "Withdrawal Successfully Initiated!",
-        message: `Successfully transferred $${num.toLocaleString(undefined, { minimumFractionDigits: 2 })} from "${updated.name}" to ${withdrawDestination}. Remaining cash balance: $${(updated.cashBalance || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}.`,
+        message: `Successfully transferred ${formatUSD(num)} from "${updated.name}" to ${withdrawDestination}. Remaining cash balance: ${formatUSD((updated.cashBalance || 0))}.`,
         type: "withdraw"
       });
       setWithdrawAmount(Math.min(500, Math.max(0, (updated.cashBalance || 0))).toString());
-    } catch (err: any) {
-      setErrorNotice(err.message || "Failed to process withdrawal. Please verify balance.");
+    } catch (err) {
+      const message = errorMessage(err, "Failed to process withdrawal.");
+      setErrorNotice(message);
+      toast({ title: "Withdrawal failed", description: message });
     } finally {
       setIsProcessing(false);
     }
@@ -272,7 +250,7 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
   const handleTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorNotice(null);
-    const num = parseFloat(transferAmount.replace(/[^0-9.]/g, ""));
+    const num = parseAmount(transferAmount);
     if (isNaN(num) || num <= 0) {
       setErrorNotice("Please enter a valid transfer amount.");
       return;
@@ -282,21 +260,23 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
       return;
     }
     if (num > availableCash) {
-      setErrorNotice(`Transfer amount exceeds available cash ($${availableCash.toLocaleString()}).`);
+      setErrorNotice(`Transfer amount exceeds available cash (${formatUSD(availableCash)}).`);
       return;
     }
 
     setIsProcessing(true);
     try {
       const res = await transferCashBetweenSubAccountsApi(selectedSubAccountId, transferTargetId, num);
-      reloadData();
+      await refreshAccountData();
       setSuccessNotice({
         title: "Internal Transfer Completed!",
-        message: `Successfully rebalanced $${num.toLocaleString(undefined, { minimumFractionDigits: 2 })} from "${res.fromAccount.name}" to "${res.toAccount.name}". Zero liquidation fees applied.`,
+        message: `Successfully rebalanced ${formatUSD(num)} from "${res.fromAccount.name}" to "${res.toAccount.name}". Zero liquidation fees applied.`,
         type: "transfer"
       });
-    } catch (err: any) {
-      setErrorNotice(err.message || "Failed to transfer funds.");
+    } catch (err) {
+      const message = errorMessage(err, "Failed to transfer funds.");
+      setErrorNotice(message);
+      toast({ title: "Transfer failed", description: message });
     } finally {
       setIsProcessing(false);
     }
@@ -306,10 +286,9 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
   const handleRefreshTransactions = async () => {
     setIsRefreshingTx(true);
     try {
-      await syncTransactionsWithBackend();
-      setTransactions(getAllTransactions());
+      await refreshAccountData();
     } finally {
-      setTimeout(() => setIsRefreshingTx(false), 400);
+      setIsRefreshingTx(false);
     }
   };
 
@@ -338,7 +317,7 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <Badge variant="outline" className="text-xs font-semibold px-3 py-1 bg-primary/5 text-primary border-primary/20">
-              <Wallet className="h-3.5 w-3.5 mr-1.5" /> Total Portfolio NAV: ${totalNavAll.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              <Wallet className="h-3.5 w-3.5 mr-1.5" /> Total Portfolio NAV: {formatUSD(totalNavAll)}
             </Badge>
             <Badge variant="outline" className="text-xs font-semibold px-3 py-1 bg-emerald-500/10 text-emerald-500 border-emerald-500/20">
               <ShieldCheck className="h-3.5 w-3.5 mr-1.5" /> Segregated Custody Active
@@ -386,7 +365,7 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
                 const profile = RISK_PROFILES[account.riskLevel];
                 const isSelected = account.id === selectedSubAccountId;
                 const isCurrentDashboardContext = account.id === activeContextId;
-                const accountCash = account.cashBalance ?? account.currentValue;
+                const accountCash = account.cashBalance ?? 0;
 
                 return (
                   <div
@@ -432,11 +411,11 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
                       <div className="rounded-lg bg-muted/50 p-2.5 border text-xs font-mono space-y-1">
                         <div className="flex justify-between items-center">
                           <span className="text-[11px] font-sans text-muted-foreground">Current NAV:</span>
-                          <strong className="text-foreground font-bold">${account.currentValue.toLocaleString(undefined, { minimumFractionDigits: 2 })}</strong>
+                          <strong className="text-foreground font-bold">{formatUSD(account.currentValue)}</strong>
                         </div>
                         <div className="flex justify-between items-center border-t pt-1 text-[11px]">
                           <span className="font-sans text-muted-foreground">Available Cash:</span>
-                          <strong className="text-emerald-500 font-bold">${accountCash.toLocaleString(undefined, { minimumFractionDigits: 2 })}</strong>
+                          <strong className="text-emerald-500 font-bold">{formatUSD(accountCash)}</strong>
                         </div>
                       </div>
                     </div>
@@ -527,7 +506,7 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
                             onClick={() => setDepositAmount(preset.toString())}
                             className="text-xs font-mono font-semibold h-8"
                           >
-                            ${preset.toLocaleString()}
+                            {formatUSD(preset)}
                           </Button>
                         ))}
                       </div>
@@ -588,7 +567,7 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
                         <Sparkles className="h-3.5 w-3.5 text-primary" /> Systematic Allocation Blueprint:
                       </strong>
                       <p>
-                        Depositing <strong>${Number(depositAmount || 0).toLocaleString()}</strong> into <strong>{selectedProfile.strategyName}</strong> triggers automated routing across its Level {selectedAccount?.riskLevel} basket ({selectedProfile.sampleTickers.slice(0, 4).join(", ")}...).
+                        Depositing <strong>{formatUSD(Number(depositAmount || 0))}</strong> into <strong>{selectedProfile.strategyName}</strong> triggers automated routing across its Level {selectedAccount?.riskLevel} basket ({selectedProfile.sampleTickers.slice(0, 4).join(", ")}...).
                       </p>
                     </div>
                   </CardContent>
@@ -602,7 +581,7 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
                       disabled={isProcessing || !depositAmount || Number(depositAmount) <= 0}
                       className="gap-2 font-semibold text-xs px-5 bg-emerald-600 hover:bg-emerald-700 text-white"
                     >
-                      {isProcessing ? "Processing Deposit..." : `Deposit $${Number(depositAmount || 0).toLocaleString()} Now`}
+                      {isProcessing ? "Processing Deposit..." : `Deposit ${formatUSD(Number(depositAmount || 0))} Now`}
                       <ArrowRight className="h-3.5 w-3.5" />
                     </Button>
                   </CardFooter>
@@ -622,12 +601,12 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
                   <div className="rounded-lg bg-muted/30 p-3 border space-y-2 font-mono">
                     <div className="flex justify-between items-center">
                       <span className="font-sans text-muted-foreground text-[11px]">Current Capital:</span>
-                      <strong className="text-foreground">${selectedAccount?.allocatedCapital.toLocaleString()}</strong>
+                      <strong className="text-foreground">{formatUSD(selectedAccount?.allocatedCapital)}</strong>
                     </div>
                     <div className="flex justify-between items-center border-t pt-1.5">
                       <span className="font-sans text-muted-foreground text-[11px]">New Projected Capital:</span>
                       <strong className="text-emerald-500 font-bold">
-                        ${((selectedAccount?.allocatedCapital || 0) + Number(depositAmount || 0)).toLocaleString()}
+                        {formatUSD(((selectedAccount?.allocatedCapital || 0) + Number(depositAmount || 0)))}
                       </strong>
                     </div>
                     <div className="flex justify-between items-center border-t pt-1.5">
@@ -687,7 +666,7 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
                       <div className="text-right font-mono">
                         <span className="text-[11px] text-muted-foreground block font-sans">Available Cash:</span>
                         <strong className="text-base font-bold text-emerald-500">
-                          ${availableCash.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          {formatUSD(availableCash)}
                         </strong>
                       </div>
                     </div>
@@ -697,7 +676,7 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
                       <div className="flex items-center justify-between">
                         <Label className="text-xs font-semibold text-foreground">Withdrawal Amount Preset</Label>
                         <span className="text-[11px] text-muted-foreground font-mono">
-                          Max available: ${availableCash.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                          Max available: {formatUSD(availableCash)}
                         </span>
                       </div>
                       <div className="grid grid-cols-4 gap-2">
@@ -741,7 +720,7 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
                       </div>
                       {Number(withdrawAmount) > availableCash && (
                         <p className="text-[11px] text-rose-500 flex items-center gap-1 font-semibold">
-                          <AlertTriangle className="h-3 w-3" /> Amount exceeds available cash (${availableCash.toLocaleString(undefined, { minimumFractionDigits: 2 })}).
+                          <AlertTriangle className="h-3 w-3" /> Amount exceeds available cash ({formatUSD(availableCash)}).
                         </p>
                       )}
                     </div>
@@ -801,7 +780,7 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
 
                   <CardFooter className="flex items-center justify-between border-t pt-4 bg-muted/10">
                     <span className="text-xs text-muted-foreground">
-                      Remaining Balance: <strong className="text-foreground font-mono">${Math.max(0, availableCash - Number(withdrawAmount || 0)).toLocaleString(undefined, { minimumFractionDigits: 2 })}</strong>
+                      Remaining Balance: <strong className="text-foreground font-mono">{formatUSD(Math.max(0, availableCash - Number(withdrawAmount || 0)))}</strong>
                     </span>
                     <Button
                       type="submit"
@@ -813,7 +792,7 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
                       }
                       className="gap-2 font-semibold text-xs px-5 bg-rose-600 hover:bg-rose-700 text-white"
                     >
-                      {isProcessing ? "Processing Payout..." : `Withdraw $${Number(withdrawAmount || 0).toLocaleString()} Now`}
+                      {isProcessing ? "Processing Payout..." : `Withdraw ${formatUSD(Number(withdrawAmount || 0))} Now`}
                       <ArrowRight className="h-3.5 w-3.5" />
                     </Button>
                   </CardFooter>
@@ -833,7 +812,7 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
                   <div className="rounded-lg bg-muted/30 p-3 border space-y-2 font-mono">
                     <div className="flex justify-between items-center">
                       <span className="font-sans text-muted-foreground text-[11px]">Gross Withdrawal:</span>
-                      <strong className="text-foreground">${Number(withdrawAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}</strong>
+                      <strong className="text-foreground">{formatUSD(Number(withdrawAmount || 0))}</strong>
                     </div>
                     <div className="flex justify-between items-center border-t pt-1.5">
                       <span className="font-sans text-muted-foreground text-[11px]">Transfer Fee:</span>
@@ -842,7 +821,7 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
                     <div className="flex justify-between items-center border-t pt-1.5 text-xs">
                       <span className="font-sans text-muted-foreground font-semibold">Net Payout to Bank:</span>
                       <strong className="text-rose-500 font-extrabold text-sm">
-                        ${Number(withdrawAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        {formatUSD(Number(withdrawAmount || 0))}
                       </strong>
                     </div>
                     <div className="flex justify-between items-center border-t pt-1.5">
@@ -899,7 +878,7 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
                           <SelectContent>
                             {subAccounts.map((a) => (
                               <SelectItem key={a.id} value={a.id} className="text-xs">
-                                Level {a.riskLevel}: {a.strategyName} (${(a.cashBalance || 0).toLocaleString()} cash)
+                                Level {a.riskLevel}: {a.strategyName} ({formatUSD((a.cashBalance || 0))} cash)
                               </SelectItem>
                             ))}
                           </SelectContent>
@@ -930,7 +909,7 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
                       <div className="flex items-center justify-between">
                         <Label htmlFor="transfer-amount" className="text-xs font-semibold">Transfer Amount ($ USD)</Label>
                         <span className="text-[11px] text-muted-foreground font-mono">
-                          Source cash: ${availableCash.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                          Source cash: {formatUSD(availableCash)}
                         </span>
                       </div>
                       <div className="relative">
@@ -979,7 +958,7 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
                       disabled={isProcessing || !transferAmount || Number(transferAmount) <= 0 || Number(transferAmount) > availableCash}
                       className="gap-2 font-semibold text-xs px-5 bg-blue-600 hover:bg-blue-700 text-white"
                     >
-                      {isProcessing ? "Transferring Cash..." : `Transfer $${Number(transferAmount || 0).toLocaleString()} Now`}
+                      {isProcessing ? "Transferring Cash..." : `Transfer ${formatUSD(Number(transferAmount || 0))} Now`}
                       <ArrowRight className="h-3.5 w-3.5" />
                     </Button>
                   </CardFooter>
@@ -999,7 +978,7 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
                   <div className="rounded-lg bg-muted/30 p-3 border space-y-2 font-mono">
                     <div className="flex justify-between items-center">
                       <span className="font-sans text-muted-foreground text-[11px]">Transfer Amount:</span>
-                      <strong className="text-foreground">${Number(transferAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}</strong>
+                      <strong className="text-foreground">{formatUSD(Number(transferAmount || 0))}</strong>
                     </div>
                     <div className="flex justify-between items-center border-t pt-1.5">
                       <span className="font-sans text-muted-foreground text-[11px]">Fee:</span>
@@ -1139,7 +1118,7 @@ export function AddFundsContent({ initialTab = "deposit", onTabChange }: AddFund
                               isDeposit ? "text-emerald-500" : "text-rose-500"
                             }`}
                           >
-                            {isDeposit ? "+" : "-"} ${tx.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            {isDeposit ? "+" : "-"} {formatUSD(tx.amount)}
                           </TableCell>
                         </TableRow>
                       );

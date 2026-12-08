@@ -1,36 +1,36 @@
-This is a [Next.js](https://nextjs.org/) project bootstrapped with [`create-next-app`](https://github.com/vercel/next.js/tree/canary/packages/create-next-app).
+# Gotti dashboard (Next.js 14)
 
-## Getting Started
-
-First, run the development server:
+## Run locally
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm ci
+npm run dev        # http://localhost:3000, proxies to localhost:10000 / :8000 / :8080
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Override the upstreams with `INTERNAL_BACKEND_URL`, `INTERNAL_VISUALIZE_URL` and
+`INTERNAL_STOCK_ALCHEMIST_URL` (environment or `E:\repos\.env`).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Checks
 
-This project uses [`next/font`](https://nextjs.org/docs/basic-features/font-optimization) to automatically optimize and load Inter, a custom Google Font.
+```bash
+npx tsc --noEmit
+npm run lint
+npm run build
+```
 
-## Learn More
+## Production / Docker
 
-To learn more about Next.js, take a look at the following resources:
+`Dockerfile` is multi-stage: `npm ci` -> `npm run build` -> `npm start` (`next start`, port 3000,
+non-root). Nothing environment-specific is baked into the build; the proxy reads the
+`INTERNAL_*` variables when each request arrives. `.env*` files are excluded from the image.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Layout
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js/) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/deployment) for more details.
+- `src/app/` — routes: `/` (dashboard), `/login`, `/signup`, `/sub-accounts`, `/orders`, and the
+  `api/proxy/[service]/[...path]` route handler.
+- `src/components/providers/gotti-data-provider.tsx` — session + the single polling registry
+  (`usePolledApi`); polls only while logged in and stops on logout.
+- `src/lib/auth.ts` — session storage, `apiFetch` (bearer token, backend `detail` errors, 401 handling).
+- `src/lib/user-store-service.ts` — sub-account / ledger / profile API calls.
+- `src/lib/stock-evaluation-service.ts` — Stock Alchemist evaluation mapping (snake_case -> UI types).
+- `src/lib/format.ts` — `formatUSD`, the single money formatter.

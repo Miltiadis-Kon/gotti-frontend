@@ -34,63 +34,21 @@ import {
 } from "@/components/ui/chart"
 import { Separator } from "@/components/ui/separator"
 
-import { RISK_PROFILES, getSubAccounts, getActiveSubAccountId, DEFAULT_SUB_ACCOUNTS } from "@/lib/risk-assessment-data";
-import { getBackendApiUrl } from "@/lib/api-config";
+import { RISK_PROFILES } from "@/lib/risk-assessment-data";
+import { EMPTY_SUB_ACCOUNT, subAccountDetailsPath, dailyPnlPath } from "@/lib/user-store-service";
+import { useActiveSubAccount, usePolledApi } from "@/components/providers/gotti-data-provider";
+import { formatUSD } from "@/lib/format";
 import { SubAccount } from "@/types/risk-profile";
 import { Badge } from "@/components/ui/badge";
-import React, { useState, useEffect } from "react";
+import React from "react";
 
 export function WeeklyPnLChart({ subAccount }: { subAccount?: SubAccount }) {
-  const [activeAccount, setActiveAccount] = useState<SubAccount>(subAccount || DEFAULT_SUB_ACCOUNTS[0]);
-  const [dailyPoints, setDailyPoints] = useState<Array<{ date: string; volume: number }>>([]);
+  const contextAccount = useActiveSubAccount();
+  const activeAccount = subAccount || contextAccount || EMPTY_SUB_ACCOUNT;
+  const daily = usePolledApi<Array<{ date: string; volume: number }>>(activeAccount.id ? dailyPnlPath(activeAccount.id) : null);
+  const dailyPoints = Array.isArray(daily.data) ? daily.data.map((d) => ({ date: d.date, volume: Number(d.volume) || 0 })) : [];
 
-  useEffect(() => {
-    if (subAccount) {
-      setActiveAccount(subAccount);
-      return;
-    }
-    const loadCurrent = () => {
-      const accs = getSubAccounts();
-      const activeId = getActiveSubAccountId();
-      const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-      setActiveAccount(current);
-    };
-    loadCurrent();
 
-    const handleUpdate = (e: any) => {
-      const accs: SubAccount[] = e.detail || getSubAccounts();
-      const activeId = getActiveSubAccountId();
-      const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-      setActiveAccount(current);
-    };
-
-    window.addEventListener("gotti_sub_accounts_updated", handleUpdate);
-    return () => window.removeEventListener("gotti_sub_accounts_updated", handleUpdate);
-  }, [subAccount]);
-
-  useEffect(() => {
-    let isMounted = true;
-    const fetchVolume = async () => {
-      try {
-        const baseUrl = getBackendApiUrl();
-        const res = await fetch(`${baseUrl}/sub-accounts/${activeAccount.id}/daily-pnl`, { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
-          if (isMounted && Array.isArray(data) && data.length > 0) {
-            setDailyPoints(data.map((d: any) => ({ date: d.date, volume: Number(d.volume) || 0 })));
-          }
-        }
-      } catch (err) {
-        console.debug("Notice: Daily volume fetch error:", err);
-      }
-    };
-    fetchVolume();
-    const interval = setInterval(fetchVolume, 5000);
-    return () => {
-      isMounted = false;
-      clearInterval(interval);
-    };
-  }, [activeAccount.id]);
 
   const profile = RISK_PROFILES[activeAccount.riskLevel];
   const color = profile.color;
@@ -114,7 +72,7 @@ export function WeeklyPnLChart({ subAccount }: { subAccount?: SubAccount }) {
       <CardHeader className="space-y-0 pb-2">
         <CardDescription className="text-xs">Daily Trading Volume</CardDescription>
         <CardTitle className="text-2xl sm:text-3xl tabular-nums font-mono font-bold pt-1">
-          ${todayVolume.toLocaleString()}{" "}
+          {formatUSD(todayVolume)}{" "}
           <span className="font-sans text-xs font-normal tracking-normal text-muted-foreground">
             executed today
           </span>
@@ -162,7 +120,7 @@ export function WeeklyPnLChart({ subAccount }: { subAccount?: SubAccount }) {
               content={
                 <ChartTooltipContent
                   hideIndicator
-                  formatter={(val: any) => `$${Number(val).toLocaleString()}`}
+                  formatter={(val: any) => `${formatUSD(Number(val))}`}
                   labelFormatter={(value) => {
                     return new Date(value).toLocaleDateString("en-US", {
                       day: "numeric",
@@ -181,7 +139,7 @@ export function WeeklyPnLChart({ subAccount }: { subAccount?: SubAccount }) {
             >
               <Label
                 position="insideBottomLeft"
-                value={`7D Avg: $${avgVolume.toLocaleString()}`}
+                value={`7D Avg: ${formatUSD(avgVolume)}`}
                 offset={10}
                 fill="hsl(var(--foreground))"
                 fontSize={10}

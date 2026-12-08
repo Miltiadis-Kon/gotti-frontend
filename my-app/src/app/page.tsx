@@ -17,7 +17,6 @@ import {
   Scale,
   Zap,
   Flame,
-  UserPlus,
   Sliders,
   Layers,
   ChevronDown,
@@ -48,26 +47,30 @@ import { Input } from "@/components/ui/input";
 import { Sheet, SheetClose, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 
 import { useState, useEffect } from "react";
+import type { LucideIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 
 import { DashboardContent } from "@/components/pages/dashboard";
 import { TradesContent } from "@/components/pages/portfolio";
-import Orders from "@/app/orders/page";
+import { OrdersContent as Orders } from "@/components/pages/orders";
 import EvaluationContent from "@/components/pages/evaluation";
 import { AddFundsContent } from "@/components/pages/addFunds";
 import { ProfileContent } from "@/components/pages/profile";
-import {
-  RISK_PROFILES,
-  getStoredUser,
-  getSubAccounts,
-  getActiveSubAccountId,
-  setActiveSubAccountId,
-  DEFAULT_SUB_ACCOUNTS,
-  isUserLoggedIn,
-  logoutUser
-} from "@/lib/risk-assessment-data";
+import { RISK_PROFILES } from "@/lib/risk-assessment-data";
 import { RiskLevel, SubAccount } from "@/types/risk-profile";
 import { SubAccountSwitcher } from "@/components/sub-accounts/sub-account-switcher";
+import { useGottiData, useRequireAuth } from "@/components/providers/gotti-data-provider";
+
+/** External ecosystem tools, opened in a new tab on the same host the dashboard is served from. */
+const ECOSYSTEM_LINKS: Array<{ port: number; path: string; label: string; icon: LucideIcon; iconClass: string; hoverClass: string }> = [
+  { port: 8506, path: "/", label: "G Terminal (Strategies)", icon: Flame, iconClass: "text-yellow-400", hoverClass: "hover:text-yellow-400" },
+  { port: 8507, path: "/", label: "G Alchemist (News & Eval)", icon: Zap, iconClass: "text-cyan-400", hoverClass: "hover:text-cyan-400" },
+  { port: 10000, path: "/evaluate", label: "Ticker Evaluator", icon: Scale, iconClass: "text-indigo-400", hoverClass: "hover:text-indigo-400" },
+  { port: 8000, path: "/chart", label: "Key Levels Chart", icon: TrendingUp, iconClass: "text-cyan-400", hoverClass: "hover:text-cyan-400" },
+  { port: 8000, path: "/strategies", label: "Strategy Hub", icon: Sliders, iconClass: "text-cyan-300", hoverClass: "hover:text-cyan-300" },
+  { port: 8080, path: "/", label: "Stock Alchemist", icon: Zap, iconClass: "text-amber-400", hoverClass: "hover:text-amber-400" },
+  { port: 5000, path: "/", label: "Grams Nutrition", icon: ShieldCheck, iconClass: "text-emerald-400", hoverClass: "hover:text-emerald-400" },
+];
 
 export default function Dashboard() {
   const [view, setView] = useState("dashboard");
@@ -79,10 +82,17 @@ export default function Dashboard() {
     setView("addFunds");
   };
   const [activeLink, setActiveLink] = useState("dashboard");
-  const [subAccounts, setSubAccounts] = useState<SubAccount[]>(DEFAULT_SUB_ACCOUNTS);
-  const [activeSubAccount, setActiveSubAccount] = useState<SubAccount>(DEFAULT_SUB_ACCOUNTS[0]);
-  const [userEmail, setUserEmail] = useState<string>("investor@gotti.ai");
-  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(true);
+  const canRender = useRequireAuth();
+  const {
+    session,
+    logout,
+    subAccounts,
+    subAccountsLoaded,
+    subAccountsError,
+    activeSubAccount,
+    setActiveSubAccountId,
+  } = useGottiData();
+  const userEmail = session?.user?.email || "";
   const [hostName, setHostName] = useState<string>("localhost");
   const [hostProto, setHostProto] = useState<string>("http:");
   const router = useRouter();
@@ -106,42 +116,15 @@ export default function Dashboard() {
         // ignore
       }
     }
-
-    const accs = getSubAccounts();
-    setSubAccounts(accs);
-    const activeId = getActiveSubAccountId();
-    const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-    setActiveSubAccount(current);
-
-    const stored = getStoredUser();
-    if (stored?.email) {
-      setUserEmail(stored.email);
-      setIsLoggedIn(true);
-    } else {
-      setIsLoggedIn(isUserLoggedIn());
-    }
-    const handleCustomNav = (e: any) => {
-      if (e.detail?.view) {
-        if (e.detail.tab) {
-          setPaymentTab(e.detail.tab);
-        }
-        setActiveLink(e.detail.view);
-        setView(e.detail.view);
-      }
-    };
-    window.addEventListener("gotti_navigate", handleCustomNav);
   }, []);
 
   const handleSubAccountSwitched = (account: SubAccount) => {
-    setActiveSubAccount(account);
-    const all = getSubAccounts();
-    setSubAccounts(all);
+    setActiveSubAccountId(account.id);
   };
 
   const handleSignOut = () => {
-    logoutUser();
-    setIsLoggedIn(false);
-    router.push("/signup");
+    logout();
+    router.push("/login");
   };
 
   const activeProfile = activeSubAccount?.riskLevel ? RISK_PROFILES[activeSubAccount.riskLevel] : RISK_PROFILES[1];
@@ -155,6 +138,29 @@ export default function Dashboard() {
   };
 
   const renderContent = () => {
+    const needsSubAccount = view !== "evaluation" && view !== "profile" && view !== "orders";
+    if (needsSubAccount && !subAccountsLoaded) {
+      return <p className="text-sm text-muted-foreground">Loading your sub-accounts...</p>;
+    }
+    if (needsSubAccount && !activeSubAccount) {
+      return (
+        <Card className="max-w-lg">
+          <CardHeader>
+            <CardTitle className="text-lg">{subAccountsError ? "Sub-accounts unavailable" : "No sub-accounts yet"}</CardTitle>
+            <CardDescription>
+              {subAccountsError
+                ? `Could not load your sub-accounts: ${subAccountsError.message}`
+                : "Create your first ETF sub-account to start investing."}
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Link href="/sub-accounts">
+              <Button size="sm">Open the Sub-Accounts Hub</Button>
+            </Link>
+          </CardContent>
+        </Card>
+      );
+    }
     switch (view) {
       case "dashboard":
         return <DashboardContent />;
@@ -189,6 +195,10 @@ export default function Dashboard() {
       ? "mx-[-0.65rem] flex items-center gap-4 rounded-xl px-3 py-2 text-foreground font-semibold bg-muted hover:text-foreground"
       : "mx-[-0.65rem] flex items-center gap-4 rounded-xl px-3 py-2 text-muted-foreground hover:text-foreground";
   };
+
+  if (!canRender) {
+    return <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">Loading...</div>;
+  }
 
   return (
     <div className="grid min-h-screen w-full md:grid-cols-[220px_1fr] lg:grid-cols-[280px_1fr]">
@@ -301,56 +311,19 @@ export default function Dashboard() {
                   Ecosystem Hub
                 </div>
               </div>
-              <a
-                href={`${hostProto}//${hostName}:10000/evaluate`}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-3 rounded-lg px-3 py-1.5 text-xs text-muted-foreground transition-all hover:text-indigo-400 hover:bg-muted/50"
-              >
-                <Scale className="h-3.5 w-3.5 text-indigo-400" />
-                <span>Ticker Evaluator</span>
-                <ExternalLink className="h-3 w-3 ml-auto opacity-50" />
-              </a>
-              <a
-                href={`${hostProto}//${hostName}:8000/chart`}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-3 rounded-lg px-3 py-1.5 text-xs text-muted-foreground transition-all hover:text-cyan-400 hover:bg-muted/50"
-              >
-                <TrendingUp className="h-3.5 w-3.5 text-cyan-400" />
-                <span>Key Levels Chart</span>
-                <ExternalLink className="h-3 w-3 ml-auto opacity-50" />
-              </a>
-              <a
-                href={`${hostProto}//${hostName}:8000/strategies`}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-3 rounded-lg px-3 py-1.5 text-xs text-muted-foreground transition-all hover:text-cyan-300 hover:bg-muted/50"
-              >
-                <Sliders className="h-3.5 w-3.5 text-cyan-300" />
-                <span>Strategy Hub</span>
-                <ExternalLink className="h-3 w-3 ml-auto opacity-50" />
-              </a>
-              <a
-                href={`${hostProto}//${hostName}:8080/`}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-3 rounded-lg px-3 py-1.5 text-xs text-muted-foreground transition-all hover:text-amber-400 hover:bg-muted/50"
-              >
-                <Zap className="h-3.5 w-3.5 text-amber-400" />
-                <span>Stock Alchemist</span>
-                <ExternalLink className="h-3 w-3 ml-auto opacity-50" />
-              </a>
-              <a
-                href={`${hostProto}//${hostName}:5000/`}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-3 rounded-lg px-3 py-1.5 text-xs text-muted-foreground transition-all hover:text-emerald-400 hover:bg-muted/50"
-              >
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-                <span>Grams Nutrition</span>
-                <ExternalLink className="h-3 w-3 ml-auto opacity-50" />
-              </a>
+              {ECOSYSTEM_LINKS.map(({ port, path, label, icon: Icon, iconClass, hoverClass }) => (
+                <a
+                  key={`${port}${path}`}
+                  href={`${hostProto}//${hostName}:${port}${path}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={`flex items-center gap-3 rounded-lg px-3 py-1.5 text-xs text-muted-foreground transition-all hover:bg-muted/50 ${hoverClass}`}
+                >
+                  <Icon className={`h-3.5 w-3.5 ${iconClass}`} />
+                  <span>{label}</span>
+                  <ExternalLink className="h-3 w-3 ml-auto opacity-50" />
+                </a>
+              ))}
             </nav>
           </div>
 
@@ -480,66 +453,20 @@ export default function Dashboard() {
                     Ecosystem Hub
                   </div>
                 </div>
-                <SheetClose asChild>
-                  <a
-                    href={`${hostProto}//${hostName}:10000/evaluate`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="mx-[-0.65rem] flex items-center gap-4 rounded-xl px-3 py-2 text-muted-foreground hover:text-indigo-400"
-                  >
-                    <Scale className="h-5 w-5 text-indigo-400" />
-                    <span>Ticker Evaluator</span>
-                    <ExternalLink className="h-4 w-4 ml-auto opacity-50" />
-                  </a>
-                </SheetClose>
-                <SheetClose asChild>
-                  <a
-                    href={`${hostProto}//${hostName}:8000/chart`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="mx-[-0.65rem] flex items-center gap-4 rounded-xl px-3 py-2 text-muted-foreground hover:text-cyan-400"
-                  >
-                    <TrendingUp className="h-5 w-5 text-cyan-400" />
-                    <span>Key Levels Chart</span>
-                    <ExternalLink className="h-4 w-4 ml-auto opacity-50" />
-                  </a>
-                </SheetClose>
-                <SheetClose asChild>
-                  <a
-                    href={`${hostProto}//${hostName}:8000/strategies`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="mx-[-0.65rem] flex items-center gap-4 rounded-xl px-3 py-2 text-muted-foreground hover:text-cyan-300"
-                  >
-                    <Sliders className="h-5 w-5 text-cyan-300" />
-                    <span>Strategy Hub</span>
-                    <ExternalLink className="h-4 w-4 ml-auto opacity-50" />
-                  </a>
-                </SheetClose>
-                <SheetClose asChild>
-                  <a
-                    href={`${hostProto}//${hostName}:8080/`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="mx-[-0.65rem] flex items-center gap-4 rounded-xl px-3 py-2 text-muted-foreground hover:text-amber-400"
-                  >
-                    <Zap className="h-5 w-5 text-amber-400" />
-                    <span>Stock Alchemist</span>
-                    <ExternalLink className="h-4 w-4 ml-auto opacity-50" />
-                  </a>
-                </SheetClose>
-                <SheetClose asChild>
-                  <a
-                    href={`${hostProto}//${hostName}:5000/`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="mx-[-0.65rem] flex items-center gap-4 rounded-xl px-3 py-2 text-muted-foreground hover:text-emerald-400"
-                  >
-                    <ShieldCheck className="h-5 w-5 text-emerald-400" />
-                    <span>Grams Nutrition</span>
-                    <ExternalLink className="h-4 w-4 ml-auto opacity-50" />
-                  </a>
-                </SheetClose>
+                {ECOSYSTEM_LINKS.map(({ port, path, label, icon: Icon, iconClass, hoverClass }) => (
+                  <SheetClose asChild key={`${port}${path}`}>
+                    <a
+                      href={`${hostProto}//${hostName}:${port}${path}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={`mx-[-0.65rem] flex items-center gap-4 rounded-xl px-3 py-2 text-muted-foreground ${hoverClass}`}
+                    >
+                      <Icon className={`h-5 w-5 ${iconClass}`} />
+                      <span>{label}</span>
+                      <ExternalLink className="h-4 w-4 ml-auto opacity-50" />
+                    </a>
+                  </SheetClose>
+                ))}
               </nav>
               <div className="mt-auto space-y-2">
                 <Link href="/sub-accounts">
@@ -564,16 +491,7 @@ export default function Dashboard() {
             </form>
           </div>
 
-          {/* Rule 2: Only show Sign Up button if user is NOT logged in */}
-          {!isLoggedIn && (
-            <Link href="/signup">
-              <Button size="sm" variant="default" className="text-xs gap-1.5">
-                <UserPlus className="h-3.5 w-3.5" /> Sign Up
-              </Button>
-            </Link>
-          )}
-
-                    {/* Direct Deposit & Withdraw Action Buttons */}
+          {/* Direct Deposit & Withdraw Action Buttons */}
           <div className="flex items-center gap-1.5 shrink-0">
             <Button
               size="sm"
@@ -595,7 +513,7 @@ export default function Dashboard() {
             </Button>
           </div>
 
-{/* User Profile Avatar Dropdown */}
+          {/* User Profile Avatar Dropdown */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="secondary" size="icon" className="rounded-full ring-2 ring-primary/20 hover:ring-primary/40">

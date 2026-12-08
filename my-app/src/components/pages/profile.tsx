@@ -41,29 +41,50 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { RISK_PROFILES, getStoredUser, storeUser } from "@/lib/risk-assessment-data";
+import { RISK_PROFILES } from "@/lib/risk-assessment-data";
+import { updateUserProfileApi } from "@/lib/user-store-service";
+import { errorMessage } from "@/lib/auth";
+import { useGottiData } from "@/components/providers/gotti-data-provider";
+import { useToast } from "@/components/providers/toast-provider";
 import { RiskLevel } from "@/types/risk-profile";
 
 export function ProfileContent() {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<"strategy" | "account" | "security">("strategy");
-  const [userEmail, setUserEmail] = useState("investor@gotti.ai");
+  const { session } = useGottiData();
+  const { toast } = useToast();
+  const [userEmail, setUserEmail] = useState("");
   const [riskLevel, setRiskLevel] = useState<RiskLevel>(2);
-  const [riskScore, setRiskScore] = useState<number | undefined>(24);
+  const [riskScore, setRiskScore] = useState<number | undefined>(undefined);
+  const [isSaving, setIsSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
 
   // Pop-up confirmation state for switching risk level
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const [pendingLevel, setPendingLevel] = useState<RiskLevel | null>(null);
 
+  const sessionUser = session?.user;
   useEffect(() => {
-    const stored = getStoredUser();
-    if (stored) {
-      if (stored.email) setUserEmail(stored.email);
-      if (stored.riskLevel) setRiskLevel(stored.riskLevel);
-      if (stored.riskScore) setRiskScore(stored.riskScore);
+    if (!sessionUser) return;
+    if (sessionUser.email) setUserEmail(sessionUser.email);
+    if (sessionUser.riskLevel) setRiskLevel(sessionUser.riskLevel);
+    setRiskScore(sessionUser.riskScore ?? undefined);
+  }, [sessionUser]);
+
+  const saveProfile = async (updates: { email?: string; riskLevel?: RiskLevel; riskScore?: number }) => {
+    setIsSaving(true);
+    try {
+      await updateUserProfileApi(updates);
+      setSavedSuccess(true);
+      setTimeout(() => setSavedSuccess(false), 3500);
+      return true;
+    } catch (err) {
+      toast({ title: "Profile not saved", description: errorMessage(err, "Failed to save your profile.") });
+      return false;
+    } finally {
+      setIsSaving(false);
     }
-  }, []);
+  };
 
   const activeProfile = RISK_PROFILES[riskLevel];
   const pendingProfile = pendingLevel ? RISK_PROFILES[pendingLevel] : null;
@@ -76,18 +97,12 @@ export function ProfileContent() {
   };
 
   // Confirm and apply the risk level change
-  const handleConfirmLevelChange = () => {
+  const handleConfirmLevelChange = async () => {
     if (!pendingLevel) return;
-    setRiskLevel(pendingLevel);
-    storeUser({
-      email: userEmail,
-      riskLevel: pendingLevel,
-      riskScore: riskScore
-    });
+    const ok = await saveProfile({ riskLevel: pendingLevel, riskScore });
+    if (ok) setRiskLevel(pendingLevel);
     setIsConfirmOpen(false);
     setPendingLevel(null);
-    setSavedSuccess(true);
-    setTimeout(() => setSavedSuccess(false), 3500);
   };
 
   const getProfileIcon = (level: RiskLevel, className = "h-5 w-5") => {
@@ -314,11 +329,7 @@ export function ProfileContent() {
                   </div>
                 </CardContent>
                 <CardFooter className="border-t px-6 py-4">
-                  <Button size="sm" onClick={() => {
-                    storeUser({ email: userEmail, riskLevel, riskScore });
-                    setSavedSuccess(true);
-                    setTimeout(() => setSavedSuccess(false), 3000);
-                  }}>
+                  <Button size="sm" disabled={isSaving} onClick={() => void saveProfile({ email: userEmail.trim().toLowerCase() })}>
                     Save Account Changes
                   </Button>
                 </CardFooter>

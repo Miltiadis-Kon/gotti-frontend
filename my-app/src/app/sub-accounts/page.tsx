@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
@@ -39,35 +39,28 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  RISK_PROFILES,
-  getSubAccounts,
-  storeSubAccounts,
-  getActiveSubAccountId,
-  setActiveSubAccountId,
-  deleteSubAccount,
-  updateSubAccountRiskLevel
-} from "@/lib/risk-assessment-data";
+import { RISK_PROFILES } from "@/lib/risk-assessment-data";
+import { deleteSubAccountApi, updateSubAccountStrategyApi } from "@/lib/user-store-service";
+import { errorMessage } from "@/lib/auth";
+import { formatUSD } from "@/lib/format";
+import { useGottiData, useRequireAuth } from "@/components/providers/gotti-data-provider";
+import { useToast } from "@/components/providers/toast-provider";
 import { RiskLevel, SubAccount } from "@/types/risk-profile";
 import { CreateSubAccountDialog } from "@/components/sub-accounts/create-sub-account-dialog";
 
 export default function SubAccountsHubPage() {
   const router = useRouter();
-  const [subAccounts, setSubAccounts] = useState<SubAccount[]>([]);
-  const [activeId, setActiveId] = useState<string>("");
+  const canRender = useRequireAuth();
+  const { subAccounts, activeSubAccountId: activeId, setActiveSubAccountId, refreshAccountData } = useGottiData();
+  const { toast } = useToast();
   const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [isBusy, setIsBusy] = useState(false);
 
   // Edit risk strategy dialog state
   const [editingAccount, setEditingAccount] = useState<SubAccount | null>(null);
   const [selectedEditLevel, setSelectedEditLevel] = useState<RiskLevel>(2);
   const [editError, setEditError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
-
-  useEffect(() => {
-    const accs = getSubAccounts();
-    setSubAccounts(accs);
-    setActiveId(getActiveSubAccountId());
-  }, []);
 
   const totalCapital = subAccounts.reduce((sum, a) => sum + (a.allocatedCapital || 0), 0);
   const totalValue = subAccounts.reduce((sum, a) => sum + (a.currentValue || 0), 0);
@@ -84,21 +77,24 @@ export default function SubAccountsHubPage() {
 
   const handleOpenAccount = (id: string) => {
     setActiveSubAccountId(id);
-    setActiveId(id);
     router.push("/");
   };
 
-  const handleDelete = (id: string, name: string) => {
+  const handleDelete = async (id: string, name: string) => {
     if (subAccounts.length <= 1) {
-      alert("You must maintain at least one active sub-account.");
+      toast({ title: "Cannot delete", description: "You must maintain at least one active sub-account." });
       return;
     }
-    if (confirm(`Are you sure you want to delete sub-account "${name}"? Allocated funds will be returned to your main cash reserve.`)) {
-      deleteSubAccount(id);
-      const updated = getSubAccounts();
-      setSubAccounts(updated);
-      setActiveId(getActiveSubAccountId());
+    if (!confirm(`Are you sure you want to delete sub-account "${name}"? It will be liquidated on the backend.`)) return;
+    setIsBusy(true);
+    try {
+      await deleteSubAccountApi(id);
+      await refreshAccountData();
       showFeedback(`Sub-account "${name}" was deleted successfully.`);
+    } catch (err) {
+      toast({ title: "Delete failed", description: errorMessage(err, "Failed to delete sub-account.") });
+    } finally {
+      setIsBusy(false);
     }
   };
 
@@ -108,16 +104,20 @@ export default function SubAccountsHubPage() {
     setEditError(null);
   };
 
-  const handleSaveRiskLevel = () => {
+  const handleSaveRiskLevel = async () => {
     if (!editingAccount) return;
+    setIsBusy(true);
     try {
-      updateSubAccountRiskLevel(editingAccount.id, selectedEditLevel);
-      const updated = getSubAccounts();
-      setSubAccounts(updated);
+      await updateSubAccountStrategyApi(editingAccount.id, selectedEditLevel);
+      await refreshAccountData();
       showFeedback(`Strategy for "${editingAccount.name}" switched to Level ${selectedEditLevel}: ${RISK_PROFILES[selectedEditLevel].strategyName}`);
       setEditingAccount(null);
-    } catch (err: any) {
-      setEditError(err.message || "Failed to update risk level.");
+    } catch (err) {
+      const message = errorMessage(err, "Failed to update risk level.");
+      setEditError(message);
+      toast({ title: "Strategy not changed", description: message });
+    } finally {
+      setIsBusy(false);
     }
   };
 
@@ -125,6 +125,8 @@ export default function SubAccountsHubPage() {
     setSuccessMessage(msg);
     setTimeout(() => setSuccessMessage(null), 4000);
   };
+
+  if (!canRender) return null;
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-background via-muted/30 to-background flex flex-col justify-between">
@@ -183,7 +185,7 @@ export default function SubAccountsHubPage() {
           <Card className="bg-card/90 shadow-sm border-border/60">
             <CardHeader className="pb-2">
               <CardDescription className="text-xs">Total Net Asset Value (NAV)</CardDescription>
-              <CardTitle className="text-2xl font-extrabold font-mono">${totalValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</CardTitle>
+              <CardTitle className="text-2xl font-extrabold font-mono">{formatUSD(totalValue)}</CardTitle>
             </CardHeader>
             <CardContent className="pt-0 text-[11px] text-muted-foreground">
               Combined wealth across all {subAccounts.length} sub-accounts
@@ -193,7 +195,7 @@ export default function SubAccountsHubPage() {
           <Card className="bg-card/90 shadow-sm border-border/60">
             <CardHeader className="pb-2">
               <CardDescription className="text-xs">Total Allocated Capital</CardDescription>
-              <CardTitle className="text-2xl font-extrabold font-mono">${totalCapital.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</CardTitle>
+              <CardTitle className="text-2xl font-extrabold font-mono">{formatUSD(totalCapital)}</CardTitle>
             </CardHeader>
             <CardContent className="pt-0 text-[11px] text-muted-foreground">
               Principal capital deployed to automated models
@@ -206,7 +208,7 @@ export default function SubAccountsHubPage() {
               <CardTitle className={`text-2xl font-extrabold font-mono flex items-center gap-1 ${
                 totalPnl >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
               }`}>
-                {totalPnl >= 0 ? "+" : ""}${totalPnl.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                {totalPnl >= 0 ? "+" : ""}{formatUSD(totalPnl)}
               </CardTitle>
             </CardHeader>
             <CardContent className="pt-0 text-[11px] flex items-center gap-1 font-medium">
@@ -278,22 +280,22 @@ export default function SubAccountsHubPage() {
                     <div className="rounded-lg bg-muted/40 p-3 border space-y-1.5 font-mono">
                       <div className="flex justify-between items-center text-xs">
                         <span className="text-muted-foreground font-sans font-medium text-[11px]">Current NAV:</span>
-                        <strong className="text-foreground text-sm font-bold">${account.currentValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                        <strong className="text-foreground text-sm font-bold">{formatUSD(account.currentValue)}</strong>
                       </div>
                       <div className="flex justify-between items-center text-xs border-t pt-1">
                         <span className="text-muted-foreground font-sans font-medium text-[11px]">Cash Reserve:</span>
-                        <span className="text-foreground font-semibold font-mono">${(account.cashBalance || account.currentValue * 0.1).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                        <span className="text-foreground font-semibold font-mono">{formatUSD((account.cashBalance || 0))}</span>
                       </div>
                       <div className="flex justify-between items-center text-xs border-t pt-1">
                         <span className="text-muted-foreground font-sans font-medium text-[11px]">Allocated Capital:</span>
-                        <span className="text-muted-foreground">${account.allocatedCapital.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                        <span className="text-muted-foreground">{formatUSD(account.allocatedCapital)}</span>
                       </div>
                       <div className="flex justify-between items-center text-xs border-t pt-1">
                         <span className="text-muted-foreground font-sans font-medium text-[11px]">Unrealized PnL:</span>
                         <span className={`font-bold flex items-center gap-0.5 ${
                           account.pnl >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
                         }`}>
-                          {account.pnl >= 0 ? "+" : ""}${account.pnl.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ({account.pnlPercentage >= 0 ? "+" : ""}{account.pnlPercentage.toFixed(2)}%)
+                          {account.pnl >= 0 ? "+" : ""}{formatUSD(account.pnl)} ({account.pnlPercentage >= 0 ? "+" : ""}{account.pnlPercentage.toFixed(2)}%)
                         </span>
                       </div>
                     </div>
@@ -392,9 +394,7 @@ export default function SubAccountsHubPage() {
         open={isCreateOpen}
         onOpenChange={setIsCreateOpen}
         onCreated={(newAcc) => {
-          const updated = getSubAccounts();
-          setSubAccounts(updated);
-          setActiveId(newAcc.id);
+          setActiveSubAccountId(newAcc.id);
           showFeedback(`New sub-account "${newAcc.name}" created with Level ${newAcc.riskLevel} strategy.`);
         }}
       />
@@ -470,7 +470,7 @@ export default function SubAccountsHubPage() {
                 <Button variant="outline" size="sm" onClick={() => setEditingAccount(null)} className="text-xs">
                   Cancel
                 </Button>
-                <Button size="sm" onClick={handleSaveRiskLevel} className="text-xs font-semibold">
+                <Button size="sm" onClick={handleSaveRiskLevel} className="text-xs font-semibold" disabled={isBusy}>
                   Confirm & Apply Strategy
                 </Button>
               </DialogFooter>

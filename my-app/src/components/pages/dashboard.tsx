@@ -1,41 +1,22 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React from "react";
 import { Separator } from "@/components/ui/separator";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DashboardNotes } from "../ui/dashboard-notes";
 import { DashboardAnalytics } from "../ui/dashboard-analytics";
 import { PortofolioVisualizerDashboard } from "../ui/portofolio-visualizer-dashboard";
-import {
-  RISK_PROFILES,
-  getSubAccounts,
-  getActiveSubAccountId,
-  DEFAULT_SUB_ACCOUNTS
-} from "@/lib/risk-assessment-data";
+import { RISK_PROFILES } from "@/lib/risk-assessment-data";
+import { EMPTY_SUB_ACCOUNT } from "@/lib/user-store-service";
+import { useActiveSubAccount } from "@/components/providers/gotti-data-provider";
+import { formatUSD } from "@/lib/format";
 import { SubAccount, RiskLevel } from "@/types/risk-profile";
 import { ShieldCheck, TrendingUp, Scale, Zap, Flame, Target, ArrowDownLeft, ArrowUpRight } from "lucide-react";
 
 export function DashboardContent() {
-  const [activeAccount, setActiveAccount] = useState<SubAccount>(DEFAULT_SUB_ACCOUNTS[0]);
+  const activeAccount = useActiveSubAccount() || EMPTY_SUB_ACCOUNT;
 
-  useEffect(() => {
-    const loadAccount = () => {
-      const accs = getSubAccounts();
-      const activeId = getActiveSubAccountId();
-      const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-      setActiveAccount(current);
-    };
-
-    loadAccount();
-    const handleUpdate = () => loadAccount();
-    window.addEventListener("gotti_sub_accounts_updated", handleUpdate);
-    const interval = setInterval(loadAccount, 2000);
-    return () => {
-      window.removeEventListener("gotti_sub_accounts_updated", handleUpdate);
-      clearInterval(interval);
-    };
-  }, []);
 
   const profile = RISK_PROFILES[activeAccount.riskLevel];
 
@@ -68,10 +49,10 @@ export function DashboardContent() {
 
         <div className="flex items-center gap-2 text-xs font-mono">
           <Badge variant="outline" className="bg-background">
-            Allocated: ${activeAccount.allocatedCapital.toLocaleString()}
+            Allocated: {formatUSD(activeAccount.allocatedCapital)}
           </Badge>
           <Badge variant="outline" className="bg-background">
-            NAV: ${activeAccount.currentValue.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            NAV: {formatUSD(activeAccount.currentValue)}
           </Badge>
         </div>
       </div>

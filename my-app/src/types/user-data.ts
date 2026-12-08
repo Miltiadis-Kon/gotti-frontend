@@ -56,6 +56,7 @@ export interface TransactionRecord {
 export interface UserProfile {
   id: string;
   email: string;
+  name?: string | null;
   riskLevel: RiskLevel;
   riskScore?: number;
   strategyName: string;
@@ -63,8 +64,8 @@ export interface UserProfile {
   activeSubAccountId: string;
   totalCashBalance?: number;
   answers?: Record<number, "A" | "B" | "C" | "D">;
-  createdAt: string;
-  updatedAt: string;
+  createdAt?: string | null;
+  updatedAt?: string | null;
 }
 
 /**

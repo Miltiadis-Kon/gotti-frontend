@@ -25,7 +25,12 @@ import {
   AlertTriangle,
   Lock
 } from "lucide-react";
-import { RISK_PROFILES, createSubAccount, getSubAccounts, getAvailableRiskLevels } from "@/lib/risk-assessment-data";
+import { RISK_PROFILES } from "@/lib/risk-assessment-data";
+import { createSubAccountApi } from "@/lib/user-store-service";
+import { errorMessage } from "@/lib/auth";
+import { parseAmount } from "@/lib/format";
+import { useGottiData } from "@/components/providers/gotti-data-provider";
+import { useToast } from "@/components/providers/toast-provider";
 import { RiskLevel, SubAccount } from "@/types/risk-profile";
 
 interface CreateSubAccountDialogProps {
@@ -35,21 +40,24 @@ interface CreateSubAccountDialogProps {
 }
 
 export function CreateSubAccountDialog({ open, onOpenChange, onCreated }: CreateSubAccountDialogProps) {
-  const [subAccounts, setSubAccounts] = useState<SubAccount[]>([]);
+  const { subAccounts, refreshAccountData } = useGottiData();
+  const { toast } = useToast();
   const [riskLevel, setRiskLevel] = useState<RiskLevel>(2);
   const [capital, setCapital] = useState("10000");
   const [error, setError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     if (open) {
-      const existing = getSubAccounts();
-      setSubAccounts(existing);
-      const available = getAvailableRiskLevels();
+      const occupied = new Set(subAccounts.map((a) => a.riskLevel));
+      const available = ([1, 2, 3] as RiskLevel[]).filter((lvl) => !occupied.has(lvl));
       if (available.length > 0) {
         setRiskLevel(available[0]);
       }
       setError(null);
     }
+    // Only re-pick the default level when the dialog opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   const occupiedMap = new Map<number, string>();
@@ -68,7 +76,7 @@ export function CreateSubAccountDialog({ open, onOpenChange, onCreated }: Create
     }
   };
 
-  const handleCreate = (e: React.FormEvent) => {
+  const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
@@ -82,20 +90,26 @@ export function CreateSubAccountDialog({ open, onOpenChange, onCreated }: Create
       return;
     }
 
-    const numCapital = parseFloat(capital.replace(/[^0-9.]/g, ""));
+    const numCapital = parseAmount(capital);
     if (isNaN(numCapital) || numCapital < 100) {
       setError("Minimum allocated capital is $100.");
       return;
     }
 
+    setIsSubmitting(true);
     try {
       const autoAccountName = `Level ${riskLevel}: ${selectedProfile.strategyName}`;
-      const newAcc = createSubAccount(autoAccountName, riskLevel, numCapital);
+      const newAcc = await createSubAccountApi(riskLevel, numCapital, autoAccountName);
+      await refreshAccountData();
       setCapital("10000");
       onOpenChange(false);
       onCreated(newAcc);
-    } catch (err: any) {
-      setError(err.message || "Failed to create sub-account.");
+    } catch (err) {
+      const message = errorMessage(err, "Failed to create sub-account.");
+      setError(message);
+      toast({ title: "Sub-account not created", description: message });
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -259,7 +273,7 @@ export function CreateSubAccountDialog({ open, onOpenChange, onCreated }: Create
               >
                 Cancel
               </Button>
-              <Button type="submit" size="sm" className="text-xs font-semibold gap-1.5">
+              <Button type="submit" size="sm" className="text-xs font-semibold gap-1.5" disabled={isSubmitting}>
                 <Sparkles className="h-3.5 w-3.5" /> Launch Level {selectedProfile.level} Sub-Account
               </Button>
             </DialogFooter>

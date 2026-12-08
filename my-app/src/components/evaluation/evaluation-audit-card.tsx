@@ -88,7 +88,7 @@ export function EvaluationAuditCard({ audit, ticker }: EvaluationAuditCardProps)
               className={`h-2.5 rounded-full transition-all duration-500 ${
                 passCount >= 6 ? "bg-emerald-500" : passCount >= 4 ? "bg-amber-500" : "bg-rose-500"
               }`}
-              style={{ width: `${(passCount / totalCheckpoints) * 100}%` }}
+              style={{ width: `${totalCheckpoints ? (passCount / totalCheckpoints) * 100 : 0}%` }}
             />
           </div>
 
@@ -200,7 +200,7 @@ export function EvaluationAuditCard({ audit, ticker }: EvaluationAuditCardProps)
                     Bull Scenario ({(scenarioMatrix.bull.prob * 100).toFixed(0)}% Prob)
                   </span>
                   <Badge variant="outline" className="text-[10px] text-emerald-600 dark:text-emerald-400 border-emerald-500/30">
-                    +{scenarioMatrix.bull.gainPct.toFixed(1)}%
+                    {scenarioMatrix.bull.gainPct >= 0 ? "+" : ""}{scenarioMatrix.bull.gainPct.toFixed(1)}%
                   </Badge>
                 </div>
                 <div className="text-xl font-bold text-foreground">
@@ -218,7 +218,7 @@ export function EvaluationAuditCard({ audit, ticker }: EvaluationAuditCardProps)
                     Base Scenario ({(scenarioMatrix.base.prob * 100).toFixed(0)}% Prob)
                   </span>
                   <Badge variant="outline" className="text-[10px] text-sky-600 dark:text-sky-400 border-sky-500/30">
-                    +{scenarioMatrix.base.gainPct.toFixed(1)}%
+                    {scenarioMatrix.base.gainPct >= 0 ? "+" : ""}{scenarioMatrix.base.gainPct.toFixed(1)}%
                   </Badge>
                 </div>
                 <div className="text-xl font-bold text-foreground">

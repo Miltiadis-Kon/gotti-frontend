@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React from "react";
 import {
   Card,
   CardContent,
@@ -34,14 +34,11 @@ import {
   Line,
   LineChart
 } from "recharts";
-import {
-  RISK_PROFILES,
-  getSubAccounts,
-  getActiveSubAccountId,
-  DEFAULT_SUB_ACCOUNTS
-} from "@/lib/risk-assessment-data";
+import { RISK_PROFILES } from "@/lib/risk-assessment-data";
+import { EMPTY_SUB_ACCOUNT, subAccountDetailsPath } from "@/lib/user-store-service";
+import { useActiveSubAccount, usePolledApi } from "@/components/providers/gotti-data-provider";
+import { formatUSD } from "@/lib/format";
 import { RiskLevel, SubAccount } from "@/types/risk-profile";
-import { getBackendApiUrl } from "@/lib/api-config";
 
 interface AllocationProps {
   subAccount?: SubAccount;
@@ -62,59 +59,15 @@ interface LiveHoldingItem {
 }
 
 export function PortofolioAllocation({ subAccount }: AllocationProps) {
-  const [activeAccount, setActiveAccount] = useState<SubAccount>(subAccount || DEFAULT_SUB_ACCOUNTS[0]);
-  const [liveHoldings, setLiveHoldings] = useState<LiveHoldingItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const contextAccount = useActiveSubAccount();
+  const activeAccount = subAccount || contextAccount || EMPTY_SUB_ACCOUNT;
+  const details = usePolledApi<{ holdings?: LiveHoldingItem[] }>(
+    activeAccount.id ? subAccountDetailsPath(activeAccount.id) : null
+  );
+  const liveHoldings: LiveHoldingItem[] = Array.isArray(details.data?.holdings) ? details.data!.holdings! : [];
+  const loading = !details.loaded;
 
-  useEffect(() => {
-    if (subAccount) {
-      setActiveAccount(subAccount);
-      return;
-    }
-    const loadCurrent = () => {
-      const accs = getSubAccounts();
-      const activeId = getActiveSubAccountId();
-      const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-      setActiveAccount(current);
-    };
-    loadCurrent();
 
-    const handleUpdate = (e: any) => {
-      const accs: SubAccount[] = e.detail || getSubAccounts();
-      const activeId = getActiveSubAccountId();
-      const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-      setActiveAccount(current);
-    };
-
-    window.addEventListener("gotti_sub_accounts_updated", handleUpdate);
-    return () => window.removeEventListener("gotti_sub_accounts_updated", handleUpdate);
-  }, [subAccount]);
-
-  useEffect(() => {
-    let isMounted = true;
-    const fetchHoldings = async () => {
-      try {
-        const baseUrl = getBackendApiUrl();
-        const res = await fetch(`${baseUrl}/sub-accounts/${activeAccount.id}`, { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
-          if (isMounted && data.holdings) {
-            setLiveHoldings(data.holdings);
-          }
-        }
-      } catch (err) {
-        console.debug("Notice: Live holdings fetch error:", err);
-      } finally {
-        if (isMounted) setLoading(false);
-      }
-    };
-    fetchHoldings();
-    const interval = setInterval(fetchHoldings, 5000);
-    return () => {
-      isMounted = false;
-      clearInterval(interval);
-    };
-  }, [activeAccount.id]);
 
   const profile = RISK_PROFILES[activeAccount.riskLevel];
   const color = profile.color;
@@ -165,7 +118,7 @@ export function PortofolioAllocation({ subAccount }: AllocationProps) {
                     ${item.currentPrice.toFixed(2)}
                   </TableCell>
                   <TableCell className="text-right font-mono font-bold text-xs">
-                    ${Math.abs(item.allocatedAmount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    {formatUSD(Math.abs(item.allocatedAmount))}
                   </TableCell>
                   <TableCell className="text-right font-mono font-bold text-xs">
                     {item.ticker === 'USD' ? (
@@ -186,7 +139,7 @@ export function PortofolioAllocation({ subAccount }: AllocationProps) {
                 <TableCell className="text-right font-mono text-xs text-muted-foreground">-</TableCell>
                 <TableCell className="text-right font-mono text-xs text-muted-foreground">$1.00</TableCell>
                 <TableCell className="text-right font-mono font-bold text-xs">
-                  ${totalVal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                  {formatUSD(totalVal)}
                 </TableCell>
                 <TableCell className="text-right font-mono text-xs text-muted-foreground">Cash Liquid</TableCell>
               </TableRow>
@@ -197,7 +150,7 @@ export function PortofolioAllocation({ subAccount }: AllocationProps) {
               <TableCell className="font-bold text-xs">Total Portfolio NAV</TableCell>
               <TableCell colSpan={4}></TableCell>
               <TableCell className="text-right font-mono font-extrabold text-xs" style={{ color }}>
-                ${totalVal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                {formatUSD(totalVal)}
               </TableCell>
               <TableCell></TableCell>
             </TableRow>
@@ -209,56 +162,14 @@ export function PortofolioAllocation({ subAccount }: AllocationProps) {
 }
 
 export function PortfolioPieChart({ subAccount }: AllocationProps) {
-  const [activeAccount, setActiveAccount] = useState<SubAccount>(subAccount || DEFAULT_SUB_ACCOUNTS[0]);
-  const [liveHoldings, setLiveHoldings] = useState<LiveHoldingItem[]>([]);
+  const contextAccount = useActiveSubAccount();
+  const activeAccount = subAccount || contextAccount || EMPTY_SUB_ACCOUNT;
+  const details = usePolledApi<{ holdings?: LiveHoldingItem[] }>(
+    activeAccount.id ? subAccountDetailsPath(activeAccount.id) : null
+  );
+  const liveHoldings: LiveHoldingItem[] = Array.isArray(details.data?.holdings) ? details.data!.holdings! : [];
 
-  useEffect(() => {
-    if (subAccount) {
-      setActiveAccount(subAccount);
-      return;
-    }
-    const loadCurrent = () => {
-      const accs = getSubAccounts();
-      const activeId = getActiveSubAccountId();
-      const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-      setActiveAccount(current);
-    };
-    loadCurrent();
 
-    const handleUpdate = (e: any) => {
-      const accs: SubAccount[] = e.detail || getSubAccounts();
-      const activeId = getActiveSubAccountId();
-      const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-      setActiveAccount(current);
-    };
-
-    window.addEventListener("gotti_sub_accounts_updated", handleUpdate);
-    return () => window.removeEventListener("gotti_sub_accounts_updated", handleUpdate);
-  }, [subAccount]);
-
-  useEffect(() => {
-    let isMounted = true;
-    const fetchHoldings = async () => {
-      try {
-        const baseUrl = getBackendApiUrl();
-        const res = await fetch(`${baseUrl}/sub-accounts/${activeAccount.id}`, { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
-          if (isMounted && data.holdings) {
-            setLiveHoldings(data.holdings);
-          }
-        }
-      } catch (err) {
-        console.debug("Notice: Live holdings pie fetch error:", err);
-      }
-    };
-    fetchHoldings();
-    const interval = setInterval(fetchHoldings, 5000);
-    return () => {
-      isMounted = false;
-      clearInterval(interval);
-    };
-  }, [activeAccount.id]);
 
   const profile = RISK_PROFILES[activeAccount.riskLevel];
   const color = profile.color;
@@ -325,18 +236,9 @@ export function PortfolioPieChart({ subAccount }: AllocationProps) {
 }
 
 export function SectorBarChart({ subAccount }: AllocationProps) {
-  const [activeAccount, setActiveAccount] = useState<SubAccount>(subAccount || DEFAULT_SUB_ACCOUNTS[0]);
+  const contextAccount = useActiveSubAccount();
+  const activeAccount = subAccount || contextAccount || EMPTY_SUB_ACCOUNT;
 
-  useEffect(() => {
-    if (subAccount) {
-      setActiveAccount(subAccount);
-      return;
-    }
-    const accs = getSubAccounts();
-    const activeId = getActiveSubAccountId();
-    const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-    setActiveAccount(current);
-  }, [subAccount]);
 
   const profile = RISK_PROFILES[activeAccount.riskLevel];
   const color = profile.color;
@@ -405,18 +307,9 @@ export function SectorBarChart({ subAccount }: AllocationProps) {
 }
 
 export function AssetAllocationPieChart({ subAccount }: AllocationProps) {
-  const [activeAccount, setActiveAccount] = useState<SubAccount>(subAccount || DEFAULT_SUB_ACCOUNTS[0]);
+  const contextAccount = useActiveSubAccount();
+  const activeAccount = subAccount || contextAccount || EMPTY_SUB_ACCOUNT;
 
-  useEffect(() => {
-    if (subAccount) {
-      setActiveAccount(subAccount);
-      return;
-    }
-    const accs = getSubAccounts();
-    const activeId = getActiveSubAccountId();
-    const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-    setActiveAccount(current);
-  }, [subAccount]);
 
   const profile = RISK_PROFILES[activeAccount.riskLevel];
   const color = profile.color;
@@ -467,18 +360,9 @@ export function AssetAllocationPieChart({ subAccount }: AllocationProps) {
 }
 
 export function EquityPieChart({ subAccount }: AllocationProps) {
-  const [activeAccount, setActiveAccount] = useState<SubAccount>(subAccount || DEFAULT_SUB_ACCOUNTS[0]);
+  const contextAccount = useActiveSubAccount();
+  const activeAccount = subAccount || contextAccount || EMPTY_SUB_ACCOUNT;
 
-  useEffect(() => {
-    if (subAccount) {
-      setActiveAccount(subAccount);
-      return;
-    }
-    const accs = getSubAccounts();
-    const activeId = getActiveSubAccountId();
-    const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-    setActiveAccount(current);
-  }, [subAccount]);
 
   const profile = RISK_PROFILES[activeAccount.riskLevel];
   const color = profile.color;
@@ -531,18 +415,9 @@ export function EquityPieChart({ subAccount }: AllocationProps) {
 }
 
 export function ExpectedAnnualReturns({ subAccount }: AllocationProps) {
-  const [activeAccount, setActiveAccount] = useState<SubAccount>(subAccount || DEFAULT_SUB_ACCOUNTS[0]);
+  const contextAccount = useActiveSubAccount();
+  const activeAccount = subAccount || contextAccount || EMPTY_SUB_ACCOUNT;
 
-  useEffect(() => {
-    if (subAccount) {
-      setActiveAccount(subAccount);
-      return;
-    }
-    const accs = getSubAccounts();
-    const activeId = getActiveSubAccountId();
-    const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-    setActiveAccount(current);
-  }, [subAccount]);
 
   const profile = RISK_PROFILES[activeAccount.riskLevel];
   const color = profile.color;
@@ -578,8 +453,8 @@ export function ExpectedAnnualReturns({ subAccount }: AllocationProps) {
                   if (active && payload && payload.length) {
                     return (
                       <div className="rounded-lg border bg-background p-2 shadow-md text-xs font-mono">
-                        <div style={{ color }}>Realized: ${payload[0]?.value?.toLocaleString()}</div>
-                        <div className="text-muted-foreground">Expected: ${payload[1]?.value?.toLocaleString()}</div>
+                        <div style={{ color }}>Realized: {formatUSD(payload[0]?.value)}</div>
+                        <div className="text-muted-foreground">Expected: {formatUSD(payload[1]?.value)}</div>
                       </div>
                     );
                   }

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from "@/components/ui/card";
 import { PnLChart } from "@/components/modified_ui/pnl_chart";
 import { WeeklyPnLChart } from "@/components/ui/different-charts";
@@ -10,12 +10,10 @@ import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { ArrowUpRight, Activity } from "lucide-react";
 import Link from "next/link";
-import {
-  RISK_PROFILES,
-  getSubAccounts,
-  getActiveSubAccountId,
-  DEFAULT_SUB_ACCOUNTS
-} from "@/lib/risk-assessment-data";
+import { RISK_PROFILES } from "@/lib/risk-assessment-data";
+import { EMPTY_SUB_ACCOUNT } from "@/lib/user-store-service";
+import { useActiveSubAccount, usePolledApi } from "@/components/providers/gotti-data-provider";
+import { formatUSD } from "@/lib/format";
 import { RiskLevel, SubAccount } from "@/types/risk-profile";
 import { getBackendApiUrl } from "@/lib/api-config";
 
@@ -39,61 +37,17 @@ interface LiveOrderItem {
 }
 
 export function DashboardAnalytics({ subAccount }: DashboardAnalyticsProps) {
-  const [activeAccount, setActiveAccount] = useState<SubAccount>(subAccount || DEFAULT_SUB_ACCOUNTS[0]);
-  const [liveOrders, setLiveOrders] = useState<LiveOrderItem[]>([]);
-  const [loadingOrders, setLoadingOrders] = useState<boolean>(true);
+  const contextAccount = useActiveSubAccount();
+  const activeAccount = subAccount || contextAccount || EMPTY_SUB_ACCOUNT;
+  // Live trades/orders for the tier of the selected sub-account.
+  const orders = usePolledApi<LiveOrderItem[]>(
+    activeAccount.id ? `${getBackendApiUrl()}/orders?limit=30&etf_level=${activeAccount.riskLevel}` : null,
+    4000
+  );
+  const liveOrders = Array.isArray(orders.data) ? orders.data : [];
+  const loadingOrders = !orders.loaded;
 
-  useEffect(() => {
-    if (subAccount) {
-      setActiveAccount(subAccount);
-      return;
-    }
-    const loadCurrent = () => {
-      const accs = getSubAccounts();
-      const activeId = getActiveSubAccountId();
-      const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-      setActiveAccount(current);
-    };
-    loadCurrent();
 
-    const handleUpdate = (e: any) => {
-      const accs: SubAccount[] = e.detail || getSubAccounts();
-      const activeId = getActiveSubAccountId();
-      const current = accs.find((a) => a.id === activeId) || accs[0] || DEFAULT_SUB_ACCOUNTS[0];
-      setActiveAccount(current);
-    };
-
-    window.addEventListener("gotti_sub_accounts_updated", handleUpdate);
-    return () => window.removeEventListener("gotti_sub_accounts_updated", handleUpdate);
-  }, [subAccount]);
-
-  useEffect(() => {
-    let isMounted = true;
-    const fetchLiveTrades = async () => {
-      try {
-        const baseUrl = getBackendApiUrl();
-        // User requirement: depending on which sub account I am, update live trades and orders there
-        const res = await fetch(`${baseUrl}/orders?limit=30&etf_level=${activeAccount.riskLevel}`, { cache: "no-store" });
-        if (res.ok) {
-          const data: LiveOrderItem[] = await res.json();
-          if (isMounted) {
-            setLiveOrders(data);
-          }
-        }
-      } catch (err) {
-        console.error("Failed to fetch live trades for dashboard:", err);
-      } finally {
-        if (isMounted) setLoadingOrders(false);
-      }
-    };
-
-    fetchLiveTrades();
-    const interval = setInterval(fetchLiveTrades, 4000);
-    return () => {
-      isMounted = false;
-      clearInterval(interval);
-    };
-  }, [activeAccount.riskLevel]);
 
   const profile = RISK_PROFILES[activeAccount.riskLevel];
   const color = profile.color;
@@ -216,7 +170,7 @@ export function DashboardAnalytics({ subAccount }: DashboardAnalyticsProps) {
                         </span>
                       </div>
                       <p className="text-[11px] text-muted-foreground line-clamp-1 font-mono">
-                        Entry: ${entryPrice.toFixed(2)} | Total: ${(Number(order.totalAmount) || 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                        Entry: ${entryPrice.toFixed(2)} | Total: {formatUSD((Number(order.totalAmount) || 0))}
                       </p>
                     </div>
                   </div>

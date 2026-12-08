@@ -1,70 +1,47 @@
 /**
- * Dynamic API Configuration & Ecosystem Endpoint Resolver
- * Automatically adapts all microservice URLs to match the host from which
- * the user is accessing the application (VPN IP, LAN IP, domain, or localhost).
+ * API endpoint configuration.
+ *
+ * The browser never talks to the microservice ports (10000 / 8000 / 8080) directly.
+ * Every call goes to this Next.js app's own origin under /api/proxy/<service>/...,
+ * and the route handler in src/app/api/proxy/[service]/[...path]/route.ts forwards
+ * it server-side to the internal URL read from the environment at request time.
  */
 
-export function getHost(): string {
-  if (typeof window !== "undefined") {
-    return window.location.hostname;
-  }
-  return "localhost";
-}
+export type ProxiedService = "backend" | "visualize" | "alchemist";
 
-export function getProtocol(): string {
-  if (typeof window !== "undefined") {
-    return window.location.protocol;
-  }
-  return "http:";
-}
+export const PROXY_PREFIX = "/api/proxy";
 
-/**
- * Gotti Backend Core API (Port 10000)
- */
-export function getBackendBaseUrl(): string {
-  if (typeof window !== "undefined") {
-    return `${window.location.protocol}//${window.location.hostname}:10000`;
-  }
-  // Server-Side (Next.js SSR inside Docker container): route directly to internal container DNS
-  return process.env.INTERNAL_BACKEND_URL || "http://gotti-backend:10000";
-}
-
+/** Gotti Backend core API (FastAPI, internal :10000). */
 export function getBackendApiUrl(): string {
-  return `${getBackendBaseUrl()}/api`;
+  return `${PROXY_PREFIX}/backend/api`;
 }
 
-/**
- * Gotti Visualize & Chart API (Port 8000)
- */
-export function getVisualizeBaseUrl(): string {
-  if (typeof window !== "undefined") {
-    return `${window.location.protocol}//${window.location.hostname}:8000`;
-  }
-  // Server-Side (Next.js SSR inside Docker container): route directly to internal container DNS
-  return process.env.INTERNAL_VISUALIZE_URL || "http://gotti-visualize:8000";
-}
-
+/** Gotti Visualize chart API (internal :8000). */
 export function getVisualizeApiUrl(): string {
-  return `${getVisualizeBaseUrl()}/api`;
+  return `${PROXY_PREFIX}/visualize/api`;
 }
 
-/**
- * Stock Alchemist News & Signal Coordinator (Port 8080)
- */
+/** Stock Alchemist (internal :8080). Its institutional API lives under /v2/api. */
 export function getStockAlchemistUrl(): string {
-  if (typeof window !== "undefined") {
-    return `${window.location.protocol}//${window.location.hostname}:8080`;
-  }
-  // Server-Side (Next.js SSR inside Docker container): route directly to internal container DNS
-  return process.env.INTERNAL_STOCK_ALCHEMIST_URL || "http://stock-alchemist:8080";
+  return `${PROXY_PREFIX}/alchemist`;
 }
 
 /**
- * Grams Nutrition App (Port 5000)
+ * SERVER-SIDE ONLY: internal base URL of a service, read from process.env on every call
+ * so the same built image works in Docker (compose sets INTERNAL_*) and in `npm run dev`.
  */
-export function getGramsUrl(): string {
-  if (typeof window !== "undefined") {
-    return `${window.location.protocol}//${window.location.hostname}:5000`;
-  }
-  return process.env.INTERNAL_GRAMS_URL || process.env.NEXT_PUBLIC_GRAMS_URL || "http://localhost:5000";
+export function getInternalServiceUrl(service: ProxiedService): string {
+  const fromEnv =
+    service === "backend"
+      ? process.env.INTERNAL_BACKEND_URL
+      : service === "visualize"
+        ? process.env.INTERNAL_VISUALIZE_URL
+        : process.env.INTERNAL_STOCK_ALCHEMIST_URL;
+  const fallback =
+    service === "backend"
+      ? "http://localhost:10000"
+      : service === "visualize"
+        ? "http://localhost:8000"
+        : "http://localhost:8080";
+  return (fromEnv || fallback).replace(/\/+$/, "");
 }
